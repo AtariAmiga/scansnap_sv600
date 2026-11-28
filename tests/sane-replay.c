@@ -10,13 +10,6 @@ SANE_Status sane_sv600_start(SANE_Handle);
 SANE_Status sane_sv600_read(SANE_Handle, SANE_Byte *, SANE_Int, SANE_Int *);
 void sane_sv600_close(SANE_Handle);
 
-int __wrap_sv600_find(char path[SV600_PATH_SIZE])
-{
-    const char *fixture = "tests/fixtures/device-descriptor.bin";
-    memcpy(path, fixture, strlen(fixture) + 1);
-    return 1;
-}
-
 static void require(int valid, const char *message)
 {
     if (!valid) {

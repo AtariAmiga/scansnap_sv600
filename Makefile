@@ -42,10 +42,10 @@ test: $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane
 	SV600_REPLAY=tests/fixtures/cancel.usb $(BUILD)/test-sane --cancelled
 
 $(BUILD)/test-capture: sv600-start.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -Wl,--wrap=ioctl -o $@ sv600-start.c sv600.c tests/usb-wire.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -Wl,--wrap=ioctl,--wrap=sv600_find -o $@ sv600-start.c sv600.c tests/usb-wire.c
 
 $(BUILD)/test-panel: tests/panel.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -I. -Wl,--wrap=ioctl -o $@ tests/panel.c sv600.c tests/usb-wire.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -I. -Wl,--wrap=ioctl,--wrap=sv600_find -o $@ tests/panel.c sv600.c tests/usb-wire.c
 
 $(BUILD)/test-sane: tests/sane-replay.c sane-sv600.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -I. -Wl,--wrap=ioctl,--wrap=sv600_find -o $@ tests/sane-replay.c sane-sv600.c sv600.c tests/usb-wire.c

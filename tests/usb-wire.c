@@ -8,9 +8,26 @@
 #include <string.h>
 
 int __real_ioctl(int fd, unsigned long request, ...);
+int __real_sv600_find(char *path);
 
 static FILE *trace;
 static unsigned row;
+
+int __wrap_sv600_find(char *path)
+{
+    if (!getenv("SV600_REPLAY"))
+        return __real_sv600_find(path);
+
+    /* The daemon asks for a new device only after it has handled the scan. */
+    if (trace && getenv("SV600_REPLAY_WATCH")) {
+        int next = fgetc(trace);
+        if (next == EOF)
+            exit(ferror(trace) ? 2 : 0);
+        ungetc(next, trace);
+    }
+    strcpy(path, "tests/fixtures/device-descriptor.bin");
+    return 1;
+}
 
 static void check(int ok, const char *reason)
 {
