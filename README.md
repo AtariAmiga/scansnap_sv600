@@ -1,0 +1,104 @@
+# ScanSnap SV600 sous Linux
+
+Le script `./sv600-probe` relève les interfaces du SV600 dans sysfs et indique si le processus a accès aux nœuds USB. Il ne communique pas directement avec le périphérique.
+
+## Résultats sur le SV600 testé
+
+| Fonction | Identifiant USB | Interface | Transferts |
+| --- | --- | --- | --- |
+| Scanner | `04c5:128e` | 0, classe constructeur | Bulk OUT `0x02`, Bulk IN `0x81` |
+| Caméra | `04c5:13ba` | UVC, pilote `uvcvideo` | Flux jusqu’à 640 × 480 à 15 i/s |
+
+Après autorisation USB du compte courant, le backend Fujitsu de SANE identifie le modèle et le micrologiciel `0B00`. Les commandes TEST UNIT READY et INQUIRY fonctionnent. Dans le transport observé, une commande de 31 octets commence par `0x43` et contient le CDB à l’octet 19. Le statut de 13 octets commence par `0x53`. Pour INQUIRY, les données précèdent le statut.
+
+Le test en couleur à 300 dpi a franchi SET WINDOW et la commande de contrôle du scanner. La demande SCAN, envoyée avec un octet de paramètres, n’a reçu aucun statut dans les 30 secondes. Le fichier image est resté vide. Le pilote Fujitsu constitue donc une base pour le transport et l’identification. La séquence de lancement et la récupération de l’image restent à établir.
+
+Code de référence utilisé pour interpréter les échanges [backend Fujitsu de SANE](https://gitlab.com/sane-project/backends/-/blob/master/backend/fujitsu.c).
+
+## Séquence expérimentale tirée du pilote constructeur
+
+Le composant `SshResident` de ScanSnap Home 4.1.0 contient le contrôleur `SSDevCtlV200`. L’analyse porte sur sa tranche Mach-O x86-64, extraite de l’installateur officiel sans lancer le logiciel. Les adresses suivantes sont les adresses virtuelles de cette tranche.
+
+| Adresse | Fonction | Observation |
+| --- | --- | --- |
+| `0x10015ed0e` | `DoStartScan` | Prépare les paramètres, programme une première zone et lance le thread de numérisation. |
+| `0x10015546e` | `ScanningThread` | Applique le mode de surbalayage, programme la zone puis appelle `Scan`. |
+| `0x10015c98e` | `ModeSelectOverScan` | Envoie la page `3c 06 00 00 00 c0 00 00` par MODE SELECT(6) avec un en-tête de quatre octets nuls. |
+| `0x10015b878` | `SetWindow` | Envoie SET WINDOW avec huit octets d’en-tête suivis d’un descripteur de 64 octets. |
+| `0x10015cb1e` | `Scan` | Envoie le CDB `1b 00 00 00 01 00`, suivi d’un octet nul, puis lit le statut. |
+
+La sonde `sv600-start.c` teste les trois derniers échanges avec une zone d’essai à 300 dpi. Elle ne reproduit pas encore l’initialisation de la caméra, l’exploitation des paramètres EEPROM, ni la lecture et le traitement de l’image. Un statut de succès pour SCAN signifierait que l’appareil a accepté la commande. Une image exploitable reste le critère de validation du pilote.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror sv600-start.c sv600.c -o /tmp/sv600-start
+./sv600-probe
+/tmp/sv600-start /dev/bus/usb/BBB/DDD
+```
+
+Remplacez `BBB/DDD` par l’adresse de la fonction scanner `04c5:128e` relevée par `sv600-probe`. La sonde requiert l’accès en lecture et écriture au nœud USB.
+
+Source de l’échantillon [ScanSnap Home Offline Installer 4.1.0](https://www.pfu.ricoh.com/imaging/ssacc/en/sshoffline.html). SHA-256 de la tranche x86-64 examinée :
+`b0a15bd3fa8352e78885a525c225cf3a6172efa9dcd74dee9b9741c45fa7ddfc`.
+
+Au premier essai de la sonde, le scanner n’a pas répondu à TEST UNIT READY. Le programme s’est arrêté après huit secondes, avant MODE SELECT et SCAN. Une réinitialisation USB logicielle a également attendu une réponse du périphérique.
+
+Après la réinitialisation, seule la fonction caméra `04c5:13ba` est restée visible sur le bus. Il faut redémarrer physiquement le scanner pour répéter l’essai sur sa fonction `04c5:128e`.
+
+### Essai après reconnexion
+
+La fonction scanner est réapparue et TEST UNIT READY a réussi. La page de surbalayage et la zone d’essai ont été acceptées, puis SCAN a renvoyé CHECK CONDITION. REQUEST SENSE a donné la clé `05` et le code `26/00` (champ invalide dans la liste des paramètres), sans indiquer l’octet concerné. L’ajout de la page de mode asynchrone `3a 06 80 c0 00 00 00 00` et d’un premier SET WINDOW n’a pas changé ce résultat. Une zone de 22 400 × 14 000 unités a été rejetée dès SET WINDOW. Aucun des essais n’a produit d’image.
+
+### Calcul de la zone brute
+
+REA et Ghidra ont décompilé `CalcRawWindowInfo` à `0x10015f080`. Le pilote fixe la résolution brute à 300 × 300 dpi, le mode couleur à 5 et l’origine X et Y à zéro. Il ajoute des marges à la largeur, arrondit les petites largeurs à un multiple de quatre pixels et plafonne la largeur interne à 5 856 pixels. La sérialisation du descripteur limite ensuite la largeur transmise à 22 400 unités de 1/1 200 de pouce et la hauteur à 17 856. La hauteur dépend aussi du profil, de marges physiques et de coefficients propres au périphérique. Le descripteur d’essai précédent utilisait une zone choisie manuellement.
+
+L’option `--parameters` de la sonde reproduit la lecture de diagnostic `GET DEV PARAM` trouvée dans `GetDeviceEEPROM` à `0x100160c82`. Elle écrit le bloc brut de 80 octets sur la sortie standard si le scanner l’a renvoyé avec succès. Cette option s’arrête avant le balayage.
+
+### Lecture des paramètres sur le scanner
+
+Le scanner a accepté `GET DEV PARAM` et renvoyé les 80 octets attendus, tous à zéro. Une zone de 22 400 × 17 408 unités a été acceptée par SET WINDOW et rejetée par SCAN avec `26/00`. L’ajout de la sélection de la source `f1 01` avec la zone initiale a donné le même diagnostic. Le mode asynchrone combiné à une zone de 22 400 × 11 300 unités a été rejeté dès SET WINDOW. Aucune image n’a été produite.
+
+### Bouton Scan
+
+Après le retour du voyant bleu, SANE a de nouveau identifié le scanner. La lecture d’état Ricoh `c2 00 00 00 00 00 00 00 20 00` renvoie 32 octets. Lors d’un appui physique, l’octet d’indice 4 est brièvement passé de `00` à `01`, puis est revenu à `00`. La tête est restée immobile. Le bouton fournit donc un événement que le futur pilote peut lire sur l’interface USB scanner.
+
+## Acquisition couleur validée sur Ubuntu
+
+L’activation du flux UVC n’a pas résolu l’erreur de démarrage. L’ajout de la table gamma linéaire de Ricoh a permis au scanner d’accepter SCAN. La table se charge avec SEND `2a 00 83 00 00 00 00 01 0a 00` et un bloc de 266 octets. La sonde attend ensuite la disponibilité avec `f1 10` et reçoit les pixels avec READ `28`. Pour la fenêtre testée de 22 400 × 17 408 unités, le scanner livre 5 572 × 4 352 pixels RGB entrelacés sur 8 bits. La deuxième capture a validé la longueur exacte du raster et produit le fichier `sv600-premiere-image.png`.
+
+```sh
+cc -std=c11 -O2 -Wall -Wextra -Werror sv600-start.c sv600.c -o /tmp/sv600-capture
+./sv600-probe
+/tmp/sv600-capture /dev/bus/usb/BBB/DDD > capture.ppm
+```
+
+La sonde utilise un seul profil couleur à 300 dpi. La correction optique et les autres profils restent à intégrer.
+
+## Installation du paquet Ubuntu
+
+Sur un ordinateur Ubuntu ou Debian compatible, copiez le paquet `sane-sv600_0.1.0_amd64.deb` et installez-le depuis le dossier qui le contient.
+
+```sh
+sudo apt install ./sane-sv600_0.1.0_amd64.deb
+```
+
+Débranchez puis rebranchez le câble USB du SV600 pour appliquer la règle udev. Celle-ci accorde l’accès USB à l’utilisateur de la session locale active. Pour activer le bouton dans cette session, lancez la commande suivante une fois.
+
+```sh
+systemctl --user enable --now sv600-button.service
+```
+
+Le bouton enregistre les images complètes au format PPM dans `~/Scans`. Les fichiers s’ouvrent dans GIMP ou avec un lecteur Netpbm. Si vous numérisez depuis une application SANE, sélectionnez le périphérique `sv600:usb`. Certaines installations peuvent aussi afficher le même appareil via le backend Fujitsu générique.
+
+```sh
+scanimage -L
+scanimage -d sv600:usb --format=png > capture.png
+journalctl --user -u sv600-button.service
+```
+
+Le paquet binaire fourni cible x86-64 avec glibc 2.34 ou supérieure, SANE et udev. Pour compiler le paquet sur une autre architecture Ubuntu ou Debian, installez les dépendances et lancez `make deb`. Le code dépend de l’interface USB de Linux et les dimensions de l’image correspondent au profil testé sur le SV600. La règle udev vise uniquement la fonction scanner du SV600.
+
+```sh
+sudo apt install build-essential dpkg-dev libsane-dev
+make deb
+```

@@ -1,0 +1,12 @@
+[Unit]
+Description=ScanSnap SV600 Scan button
+
+[Service]
+ExecStart=/usr/libexec/sv600-capture --watch %h/Scans
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,45 @@
+#!/bin/sh
+# Inspect the SV600's two USB functions without issuing device commands.
+set -eu
+
+found=0
+for device in /sys/bus/usb/devices/*; do
+    [ -r "$device/idVendor" ] || continue
+    [ "$(cat "$device/idVendor")" = 04c5 ] || continue
+    product=$(cat "$device/idProduct")
+    case "$product" in
+        128e) role='scanner' ;;
+        13ba) role='caméra UVC' ;;
+        *) continue ;;
+    esac
+
+    found=1
+    usb_node=$(awk 'NR == 1 { bus = $1 } NR == 2 {
+        printf "/dev/bus/usb/%03d/%03d", bus, $1
+    }' "$device/busnum" "$device/devnum")
+    printf '%s 04c5:%s (%s)\n' "$role" "$product" "$usb_node"
+    if [ -r "$usb_node" ] && [ -w "$usb_node" ]; then
+        printf '  Accès USB en lecture et écriture\n'
+    else
+        printf '  Accès USB direct indisponible pour ce processus\n'
+    fi
+    for interface in "$device":*; do
+        [ -r "$interface/bInterfaceClass" ] || continue
+        printf '  Interface %s, classe %s\n' \
+            "$(cat "$interface/bInterfaceNumber")" \
+            "$(cat "$interface/bInterfaceClass")"
+        for endpoint in "$interface"/ep_*; do
+            [ -r "$endpoint/type" ] || continue
+            printf '    %s %s %s\n' "${endpoint##*/}" \
+                "$(cat "$endpoint/type")" "$(cat "$endpoint/direction")"
+        done
+        for video in "$interface"/video4linux/video*; do
+            [ -d "$video" ] || continue
+            printf '    /dev/%s\n' "${video##*/}"
+        done
+    done
+done
+if [ "$found" -eq 0 ]; then
+    printf 'ScanSnap SV600 introuvable dans sysfs.\n' >&2
+    exit 1
+fi

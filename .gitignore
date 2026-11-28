@@ -1,0 +1,6 @@
+/.idea/
+/.agents/
+/.codex/
+/.aws/
+/build/*
+!/build/*.deb
