@@ -121,3 +121,5 @@ build/test-capture /dev/bus/usb/BBB/DDD --parameters > /tmp/sv600-parameters.bin
 build/test-capture /dev/bus/usb/BBB/DDD > /dev/null 2> capture.usb
 timeout 60s build/test-panel /dev/bus/usb/BBB/DDD 2> button.usb
 ```
+
+Le scénario `stop.usb` capture un appui bref sur **Stop** au repos. Le bit `0x08` de l’octet d’indice 14 change brièvement, tandis que le bit de **Scan** reste à zéro. Le rejeu vérifie que cette séquence ne déclenche pas une acquisition. L’annulation d’un balayage en cours par le bouton Stop reste à implémenter.

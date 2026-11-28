@@ -21,6 +21,8 @@ test "$(wc -c < "$scratch/parameters")" -eq 80
 
 test "$(SV600_REPLAY="$fixtures/button.usb" \
     "$build/test-panel" "$fixtures/device-descriptor.bin")" = Scan
+SV600_REPLAY="$fixtures/stop.usb" \
+    "$build/test-panel" "$fixtures/device-descriptor.bin" --expect-idle
 
 SV600_REPLAY="$fixtures/capture.usb" \
     "$build/test-capture" "$fixtures/device-descriptor.bin" > "$scratch/capture.ppm"
