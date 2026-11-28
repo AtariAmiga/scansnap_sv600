@@ -33,4 +33,18 @@ deb: all
 	dpkg-deb --root-owner-group --build $(STAGE) $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb
 
 clean:
-	rm -f $(BUILD)/sv600-capture $(BUILD)/libsane-sv600.so.1 $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb
+	rm -f $(BUILD)/sv600-capture $(BUILD)/libsane-sv600.so.1 $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane
+
+.PHONY: test
+test: $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane
+	sh tests/replay.sh "$(BUILD)"
+	SV600_REPLAY=tests/fixtures/capture.usb $(BUILD)/test-sane
+
+$(BUILD)/test-capture: sv600-start.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -Wl,--wrap=ioctl -o $@ sv600-start.c sv600.c tests/usb-wire.c
+
+$(BUILD)/test-panel: tests/panel.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -I. -Wl,--wrap=ioctl -o $@ tests/panel.c sv600.c tests/usb-wire.c
+
+$(BUILD)/test-sane: tests/sane-replay.c sane-sv600.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -I. -Wl,--wrap=ioctl,--wrap=sv600_find -o $@ tests/sane-replay.c sane-sv600.c sv600.c tests/usb-wire.c

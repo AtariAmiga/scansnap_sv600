@@ -102,3 +102,22 @@ Le paquet binaire fourni cible x86-64 avec glibc 2.34 ou supérieure, SANE et ud
 sudo apt install build-essential dpkg-dev libsane-dev
 make deb
 ```
+
+## Tests de non-régression USB
+
+```sh
+make test
+```
+
+Les tests utilisent les en-têtes fournis par `libsane-dev` et ne requièrent ni scanner connecté ni privilèges particuliers. Les fichiers dans `tests/fixtures` proviennent des échanges enregistrés sur le SV600 sous Ubuntu le 28 novembre 2026. Ils comprennent les attributs sysfs des deux fonctions USB, le descripteur du scanner, la lecture des paramètres, trois lectures autour de l’appui physique sur Scan et une capture couleur complète.
+
+Le rejeu vérifie les octets envoyés, l’ordre des transferts, les longueurs, les états du panneau, le rejet d’un transfert tronqué et la fin de flux SANE. Les données d’image sont remplacées par un motif déterministe de la même longueur. Le fichier PPM et le raster SANE sont vérifiés indépendamment.
+
+Pour enregistrer d’autres échanges, utilisez les exécutables de test sans définir `SV600_REPLAY`. Redirigez la sortie d’erreur vers un fichier de trace. Le mot `pixels` marque les réponses volumineuses du scanner et préserve leur longueur. Remplacez `BBB/DDD` par l’adresse affichée par `./sv600-probe`.
+
+```sh
+make build/test-capture build/test-panel
+build/test-capture /dev/bus/usb/BBB/DDD --parameters > /tmp/sv600-parameters.bin 2> parameters.usb
+build/test-capture /dev/bus/usb/BBB/DDD > /dev/null 2> capture.usb
+timeout 60s build/test-panel /dev/bus/usb/BBB/DDD 2> button.usb
+```

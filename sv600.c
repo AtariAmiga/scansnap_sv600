@@ -77,11 +77,15 @@ static int read_number(const char *directory, const char *name, const char *form
     return result == 1 ? (int)number : -1;
 }
 
-int sv600_find(char path[SV600_PATH_SIZE])
+int sv600_find_at(const char *directory, char path[SV600_PATH_SIZE])
 {
+    char pattern[512];
+    int length = snprintf(pattern, sizeof pattern, "%s/*", directory);
+    if (length < 0 || (size_t)length >= sizeof pattern)
+        return 0;
     glob_t devices = {0};
     int found = 0;
-    if (glob("/sys/bus/usb/devices/*", 0, NULL, &devices) == 0) {
+    if (glob(pattern, 0, NULL, &devices) == 0) {
         for (size_t i = 0; i < devices.gl_pathc; ++i) {
             const char *device = devices.gl_pathv[i];
             if (read_number(device, "idVendor", "%x") != 0x04c5 ||
@@ -98,6 +102,11 @@ int sv600_find(char path[SV600_PATH_SIZE])
     }
     globfree(&devices);
     return found;
+}
+
+int sv600_find(char path[SV600_PATH_SIZE])
+{
+    return sv600_find_at("/sys/bus/usb/devices", path);
 }
 
 int sv600_open(const char *path)
