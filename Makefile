@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2 -Wall -Wextra
 MULTIARCH ?= $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
 ARCH ?= $(shell dpkg-architecture -qDEB_HOST_ARCH)
-VERSION := 0.1.0
+VERSION := 0.1.1
 PACKAGE := sane-sv600
 BUILD := build
 STAGE := $(BUILD)/package
@@ -39,6 +39,7 @@ clean:
 test: $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane
 	sh tests/replay.sh "$(BUILD)"
 	SV600_REPLAY=tests/fixtures/capture.usb $(BUILD)/test-sane
+	SV600_REPLAY=tests/fixtures/cancel.usb $(BUILD)/test-sane --cancelled
 
 $(BUILD)/test-capture: sv600-start.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -Wl,--wrap=ioctl -o $@ sv600-start.c sv600.c tests/usb-wire.c

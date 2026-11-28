@@ -167,13 +167,26 @@ int sv600_start(int fd)
            command(fd, scan, sizeof scan, &front, sizeof front, NULL, 0);
 }
 
+static int read_panel(int fd, uint8_t status[32]);
+
+int sv600_abort(int fd)
+{
+    const uint8_t abort_scan[10] = {0xf1, 0x04};
+    return command(fd, abort_scan, sizeof abort_scan, NULL, 0, NULL, 0);
+}
+
 int sv600_read_block(int fd, uint8_t data[SV600_BLOCK],
                      const volatile sig_atomic_t *cancelled)
 {
     const unsigned size = SV600_BLOCK;
     const uint8_t available[10] = {0xf1, 0x10, 0, 0, 0, 0, size >> 16, (size >> 8) & 255, size & 255, 0};
     const uint8_t read_image[10] = {0x28, 0, 0, 0, 0, 0, size >> 16, (size >> 8) & 255, size & 255, 0};
-    for (unsigned retry = 0; retry < 40 && !*cancelled; ++retry) {
+    for (unsigned retry = 0; retry < 40; ++retry) {
+        uint8_t panel[32];
+        if (!*cancelled && read_panel(fd, panel))
+            return -1;
+        if (*cancelled || (panel[14] & 0x08))
+            return sv600_abort(fd) ? -1 : SV600_READ_CANCELLED;
         int result = command(fd, available, sizeof available, NULL, 0, NULL, 0);
         if (!result)
             return command(fd, read_image, sizeof read_image, NULL, 0, data, size);
@@ -185,13 +198,16 @@ int sv600_read_block(int fd, uint8_t data[SV600_BLOCK],
     return -1;
 }
 
-int sv600_button(int fd)
+static int read_panel(int fd, uint8_t status[32])
 {
     const uint8_t panel[10] = {0xc2, 0, 0, 0, 0, 0, 0, 0, 32, 0};
+    return command(fd, panel, sizeof panel, NULL, 0, status, 32);
+}
+
+int sv600_button(int fd)
+{
     uint8_t status[32];
-    if (command(fd, panel, sizeof panel, NULL, 0, status, sizeof status))
-        return -1;
-    return status[4] & 1;
+    return read_panel(fd, status) ? -1 : status[4] & 1;
 }
 
 int sv600_parameters(int fd, uint8_t data[80])

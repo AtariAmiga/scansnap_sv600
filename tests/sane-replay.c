@@ -25,8 +25,9 @@ static void require(int valid, const char *message)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    int cancel_expected = argc == 2 && !strcmp(argv[1], "--cancelled");
     SANE_Handle handle;
     SANE_Parameters parameters;
     require(sane_sv600_open("usb", &handle) == SANE_STATUS_GOOD, "ouverture");
@@ -47,8 +48,16 @@ int main(void)
         }
         received += length;
     }
-    require(status == SANE_STATUS_EOF && length == 0 && received == 72748032, "fin de raster");
+    if (cancel_expected) {
+        require(status == SANE_STATUS_CANCELLED && length == 0 &&
+                received > 0 && received < 72748032, "annulation pendant le raster");
+        require(sane_sv600_read(handle, data, sizeof data, &length) == SANE_STATUS_CANCELLED &&
+                length == 0, "une lecture ultérieure suit l’annulation");
+    } else {
+        require(status == SANE_STATUS_EOF && length == 0 && received == 72748032, "fin de raster");
+    }
     sane_sv600_close(handle);
-    puts("Rejeu SANE : image complète et fin de flux conformes");
+    puts(cancel_expected ? "Rejeu SANE : annulation Stop conforme" :
+                           "Rejeu SANE : image complète et fin de flux conformes");
     return 0;
 }

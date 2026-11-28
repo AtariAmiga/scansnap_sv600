@@ -17,7 +17,10 @@ static int capture(int fd, FILE *output)
     if (sv600_start(fd) || fprintf(output, "P6\n%d %d\n255\n", SV600_WIDTH, SV600_HEIGHT) < 0)
         return 1;
     for (size_t size = (size_t)SV600_WIDTH * SV600_HEIGHT * 3; size; size -= sizeof block) {
-        if (sv600_read_block(fd, block, &cancelled) ||
+        int result = sv600_read_block(fd, block, &cancelled);
+        if (result == SV600_READ_CANCELLED)
+            return result;
+        if (result ||
             fwrite(block, 1, sizeof block, output) != sizeof block)
             return 1;
     }
@@ -49,11 +52,14 @@ static int save_scan(int fd, const char *directory)
     if (!failed && link(temp, final) == 0) {
         fprintf(stderr, "ScanSnap SV600 : %s\n", final);
     } else {
-        if (!failed)
+        if (!failed) {
             perror(final);
-        failed = 1;
+            failed = 1;
+        }
     }
     unlink(temp);
+    if (failed == SV600_READ_CANCELLED)
+        fprintf(stderr, "ScanSnap SV600 : numérisation annulée\n");
     return failed;
 }
 
@@ -70,7 +76,7 @@ static int watch(const char *directory)
         if (fd >= 0) {
             int pressed = sv600_button(fd);
             if (pressed == 1 && !was_pressed) {
-                if (save_scan(fd, directory))
+                if (save_scan(fd, directory) == 1)
                     fprintf(stderr, "ScanSnap SV600 : échec de la numérisation\n");
             }
             was_pressed = pressed == 1;
@@ -104,6 +110,8 @@ int main(int argc, char **argv)
                  fflush(stdout) == EOF;
     } else {
         failed = capture(fd, stdout);
+        if (failed == SV600_READ_CANCELLED)
+            fprintf(stderr, "ScanSnap SV600 : numérisation annulée\n");
     }
     close(fd);
     return failed;

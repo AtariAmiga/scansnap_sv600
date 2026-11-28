@@ -45,4 +45,11 @@ status=$?
 set -e
 test "$status" -eq 1
 grep -q "1 octets sur 133728" "$scratch/short.log"
+set +e
+SV600_REPLAY="$fixtures/cancel.usb" "$build/test-capture" "$fixtures/device-descriptor.bin" > "$scratch/cancel.ppm" 2> "$scratch/cancel.log"
+status=$?
+set -e
+test "$status" -eq 2
+grep -q "numérisation annulée" "$scratch/cancel.log"
+test "$(wc -c < "$scratch/cancel.ppm")" -eq 401201
 printf 'Descripteur, diagnostic, bouton et image complète : OK\n'

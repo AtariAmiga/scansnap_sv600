@@ -76,10 +76,10 @@ La sonde utilise un seul profil couleur à 300 dpi. La correction optique et les
 
 ## Installation du paquet Ubuntu
 
-Sur un ordinateur Ubuntu ou Debian compatible, copiez le paquet `sane-sv600_0.1.0_amd64.deb` et installez-le depuis le dossier qui le contient.
+Sur un ordinateur Ubuntu ou Debian compatible, copiez le paquet `sane-sv600_0.1.1_amd64.deb` et installez-le depuis le dossier qui le contient.
 
 ```sh
-sudo apt install ./sane-sv600_0.1.0_amd64.deb
+sudo apt install ./sane-sv600_0.1.1_amd64.deb
 ```
 
 Débranchez puis rebranchez le câble USB du SV600 pour appliquer la règle udev. Celle-ci accorde l’accès USB à l’utilisateur de la session locale active. Pour activer le bouton dans cette session, lancez la commande suivante une fois.
@@ -122,4 +122,8 @@ build/test-capture /dev/bus/usb/BBB/DDD > /dev/null 2> capture.usb
 timeout 60s build/test-panel /dev/bus/usb/BBB/DDD 2> button.usb
 ```
 
-Le scénario `stop.usb` capture un appui bref sur **Stop** au repos. Le bit `0x08` de l’octet d’indice 14 change brièvement, tandis que le bit de **Scan** reste à zéro. Le rejeu vérifie que cette séquence ne déclenche pas une acquisition. L’annulation d’un balayage en cours par le bouton Stop reste à implémenter.
+Le scénario `stop.usb` capture un appui bref sur **Stop** au repos. Le bit `0x08` de l’octet d’indice 14 change brièvement, tandis que le bit de **Scan** reste à zéro. Le rejeu vérifie que cette séquence ne déclenche pas une acquisition. Lors d’un balayage, le pilote surveille ce même bit pour envoyer la commande d’annulation.
+
+Pendant une acquisition, un appui bref sur **Stop** interrompt la lecture. Le backend renvoie `SANE_STATUS_CANCELLED` et le service du bouton efface le fichier temporaire de l’acquisition interrompue. Le logiciel attend la fin du transfert USB en cours avant de demander l’annulation.
+
+La trace `cancel.usb` contient un appui physique pendant le transfert du raster, suivi de la commande `f1 04` et du statut de succès du scanner. Lors de cet essai, l’éclairage s’est éteint et la tête a continué à bouger. Une nouvelle numérisation complète a ensuite réussi sans redémarrage. Les tests rejouent la capture interrompue en ligne de commande et via SANE, ainsi que la capture complète.

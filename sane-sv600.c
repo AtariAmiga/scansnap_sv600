@@ -68,7 +68,10 @@ SANE_Status ENTRY(open)(SANE_String_Const name, SANE_Handle *handle)
 
 void ENTRY(close)(SANE_Handle handle)
 {
-    finish(handle);
+    Scan *scan = handle;
+    if (scan->fd >= 0 && scan->remaining)
+        sv600_abort(scan->fd);
+    finish(scan);
     free(handle);
 }
 
@@ -105,6 +108,8 @@ SANE_Status ENTRY(start)(SANE_Handle handle)
     Scan *scan = handle;
     if (scan->fd >= 0 && !scan->cancelled)
         return SANE_STATUS_DEVICE_BUSY;
+    if (scan->fd >= 0 && scan->remaining)
+        sv600_abort(scan->fd);
     finish(scan);
     char path[SV600_PATH_SIZE];
     if (!sv600_find(path))
@@ -118,7 +123,10 @@ SANE_Status ENTRY(start)(SANE_Handle handle)
             return SANE_STATUS_DEVICE_BUSY;
         return SANE_STATUS_IO_ERROR;
     }
-    if (sv600_start(scan->fd) || scan->cancelled) {
+    int started = sv600_start(scan->fd) == 0;
+    if (!started || scan->cancelled) {
+        if (started)
+            sv600_abort(scan->fd);
         finish(scan);
         return scan->cancelled ? SANE_STATUS_CANCELLED : SANE_STATUS_IO_ERROR;
     }
@@ -132,6 +140,8 @@ SANE_Status ENTRY(read)(SANE_Handle handle, SANE_Byte *data, SANE_Int capacity, 
     Scan *scan = handle;
     *length = 0;
     if (scan->cancelled) {
+        if (scan->fd >= 0 && scan->remaining)
+            sv600_abort(scan->fd);
         finish(scan);
         return SANE_STATUS_CANCELLED;
     }
@@ -144,7 +154,12 @@ SANE_Status ENTRY(read)(SANE_Handle handle, SANE_Byte *data, SANE_Int capacity, 
     if (capacity <= 0)
         return capacity == 0 ? SANE_STATUS_GOOD : SANE_STATUS_INVAL;
     if (scan->offset == SV600_BLOCK) {
-        if (sv600_read_block(scan->fd, scan->block, &scan->cancelled) || scan->cancelled) {
+        int result = sv600_read_block(scan->fd, scan->block, &scan->cancelled);
+        if (result || scan->cancelled) {
+            if (!result)
+                sv600_abort(scan->fd);
+            if (result == SV600_READ_CANCELLED)
+                scan->cancelled = 1;
             finish(scan);
             return scan->cancelled ? SANE_STATUS_CANCELLED : SANE_STATUS_IO_ERROR;
         }
