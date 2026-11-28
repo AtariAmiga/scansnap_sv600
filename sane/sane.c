@@ -1,5 +1,6 @@
-#include "sv600.h"
-#include <sane/sane.h>
+#include "scanner/scanner.h"
+#include "usb/usb.h"
+#include "sane.h"
 
 #include <errno.h>
 #include <stdlib.h>

@@ -6,6 +6,12 @@ VERSION := 0.1.1
 PACKAGE := sane-sv600
 BUILD := build
 STAGE := $(BUILD)/package
+DRIVER := usb/usb.c panel/panel.c scanner/scanner.c
+DRIVER_HEADERS := usb/usb.h panel/panel.h scanner/scanner.h
+CAPTURE := cli/main.c capture/capture.c button-service/button-service.c
+CAPTURE_HEADERS := capture/capture.h button-service/button-service.h
+REPLAY := _testing_tools/usb-wire__test.c
+REPLAY_FLAGS := -Wl,--wrap=ioctl,--wrap=sv600_find
 
 .PHONY: all deb clean
 
@@ -14,11 +20,11 @@ all: $(BUILD)/sv600-capture $(BUILD)/libsane-sv600.so.1
 $(BUILD):
 	mkdir -p $@
 
-$(BUILD)/sv600-capture: sv600-start.c sv600.c sv600.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -o $@ sv600-start.c sv600.c
+$(BUILD)/sv600-capture: $(CAPTURE) $(CAPTURE_HEADERS) $(DRIVER) $(DRIVER_HEADERS) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -std=c11 $(LDFLAGS) -o $@ $(filter %.c,$^)
 
-$(BUILD)/libsane-sv600.so.1: sane-sv600.c sv600.c sv600.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -fPIC -shared -Wl,-soname,libsane-sv600.so.1 -o $@ sane-sv600.c sv600.c
+$(BUILD)/libsane-sv600.so.1: sane/sane.c sane/sane.h $(DRIVER) $(DRIVER_HEADERS) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -std=c11 $(LDFLAGS) -fPIC -shared -Wl,-soname,libsane-sv600.so.1 -o $@ $(filter %.c,$^)
 
 deb: all
 	install -Dm755 $(BUILD)/sv600-capture $(STAGE)/usr/libexec/sv600-capture
@@ -33,19 +39,23 @@ deb: all
 	dpkg-deb --root-owner-group --build $(STAGE) $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb
 
 clean:
-	rm -f $(BUILD)/sv600-capture $(BUILD)/libsane-sv600.so.1 $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane
+	rm -f $(BUILD)/sv600-capture $(BUILD)/libsane-sv600.so.1 $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb
 
 .PHONY: test
-test: $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane
-	sh tests/replay.sh "$(BUILD)"
-	SV600_REPLAY=tests/fixtures/capture.usb $(BUILD)/test-sane
-	SV600_REPLAY=tests/fixtures/cancel.usb $(BUILD)/test-sane --cancelled
+test: $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb
+	SV600_REPLAY=_testing_tools/fixtures/parameters.usb $(BUILD)/test-usb --transport _testing_tools/fixtures/device-descriptor.bin
+	sh integration__test.sh "$(BUILD)"
+	SV600_REPLAY=_testing_tools/fixtures/capture.usb $(BUILD)/test-sane
+	SV600_REPLAY=_testing_tools/fixtures/cancel.usb $(BUILD)/test-sane --cancelled
 
-$(BUILD)/test-capture: sv600-start.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -Wl,--wrap=ioctl,--wrap=sv600_find -o $@ sv600-start.c sv600.c tests/usb-wire.c
+$(BUILD)/test-capture: $(CAPTURE) $(CAPTURE_HEADERS) $(DRIVER) $(DRIVER_HEADERS) $(REPLAY) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -std=c11 $(LDFLAGS) $(REPLAY_FLAGS) -o $@ $(filter %.c,$^)
 
-$(BUILD)/test-panel: tests/panel.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -I. -Wl,--wrap=ioctl,--wrap=sv600_find -o $@ tests/panel.c sv600.c tests/usb-wire.c
+$(BUILD)/test-panel: panel/panel__test.c panel/panel.c panel/panel.h usb/usb.c usb/usb.h $(REPLAY) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -std=c11 $(LDFLAGS) $(REPLAY_FLAGS) -o $@ $(filter %.c,$^)
 
-$(BUILD)/test-sane: tests/sane-replay.c sane-sv600.c sv600.c sv600.h tests/usb-wire.c | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 $(LDFLAGS) -I. -Wl,--wrap=ioctl,--wrap=sv600_find -o $@ tests/sane-replay.c sane-sv600.c sv600.c tests/usb-wire.c
+$(BUILD)/test-sane: sane/sane__test.c sane/sane.c sane/sane.h $(DRIVER) $(DRIVER_HEADERS) $(REPLAY) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -std=c11 $(LDFLAGS) $(REPLAY_FLAGS) -o $@ $(filter %.c,$^)
+
+$(BUILD)/test-usb: usb/usb__test.c usb/usb.c usb/usb.h $(REPLAY) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -std=c11 $(LDFLAGS) $(REPLAY_FLAGS) -o $@ $(filter %.c,$^)

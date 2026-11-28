@@ -27,12 +27,12 @@ Le composant `SshResident` de ScanSnap Home 4.1.0 contient le contrôleur `SSDev
 | `0x10015b878` | `SetWindow` | Envoie SET WINDOW avec huit octets d’en-tête suivis d’un descripteur de 64 octets. |
 | `0x10015cb1e` | `Scan` | Envoie le CDB `1b 00 00 00 01 00`, suivi d’un octet nul, puis lit le statut. |
 
-La sonde `sv600-start.c` teste les trois derniers échanges avec une zone d’essai à 300 dpi. Elle ne reproduit pas encore l’initialisation de la caméra, l’exploitation des paramètres EEPROM, ni la lecture et le traitement de l’image. Un statut de succès pour SCAN signifierait que l’appareil a accepté la commande. Une image exploitable reste le critère de validation du pilote.
+La sonde `scanner/scanner.c` teste les trois derniers échanges avec une zone d’essai à 300 dpi. Elle ne reproduit pas encore l’initialisation de la caméra, l’exploitation des paramètres EEPROM, ni la lecture et le traitement de l’image. Un statut de succès pour SCAN signifierait que l’appareil a accepté la commande. Une image exploitable reste le critère de validation du pilote.
 
 ```sh
-cc -std=c11 -O2 -Wall -Wextra -Werror sv600-start.c sv600.c -o /tmp/sv600-start
+make build/sv600-capture
 ./sv600-probe
-/tmp/sv600-start /dev/bus/usb/BBB/DDD
+build/sv600-capture /dev/bus/usb/BBB/DDD
 ```
 
 Remplacez `BBB/DDD` par l’adresse de la fonction scanner `04c5:128e` relevée par `sv600-probe`. La sonde requiert l’accès en lecture et écriture au nœud USB.
@@ -67,9 +67,9 @@ Après le retour du voyant bleu, SANE a de nouveau identifié le scanner. La lec
 L’activation du flux UVC n’a pas résolu l’erreur de démarrage. L’ajout de la table gamma linéaire de Ricoh a permis au scanner d’accepter SCAN. La table se charge avec SEND `2a 00 83 00 00 00 00 01 0a 00` et un bloc de 266 octets. La sonde attend ensuite la disponibilité avec `f1 10` et reçoit les pixels avec READ `28`. Pour la fenêtre testée de 22 400 × 17 408 unités, le scanner livre 5 572 × 4 352 pixels RGB entrelacés sur 8 bits. La deuxième capture a validé la longueur exacte du raster et produit le fichier `sv600-premiere-image.png`.
 
 ```sh
-cc -std=c11 -O2 -Wall -Wextra -Werror sv600-start.c sv600.c -o /tmp/sv600-capture
+make build/sv600-capture
 ./sv600-probe
-/tmp/sv600-capture /dev/bus/usb/BBB/DDD > capture.ppm
+build/sv600-capture /dev/bus/usb/BBB/DDD > capture.ppm
 ```
 
 La sonde utilise un seul profil couleur à 300 dpi. La correction optique et les autres profils restent à intégrer.
@@ -109,7 +109,7 @@ make deb
 make test
 ```
 
-Les tests utilisent les en-têtes fournis par `libsane-dev` et ne requièrent ni scanner connecté ni privilèges particuliers. Les fichiers dans `tests/fixtures` proviennent des échanges enregistrés sur le SV600 sous Ubuntu le 28 novembre 2026. Ils comprennent les attributs sysfs des deux fonctions USB, le descripteur du scanner, la lecture des paramètres, trois lectures autour de l’appui physique sur Scan et une capture couleur complète.
+Les tests utilisent les en-têtes fournis par `libsane-dev` et ne requièrent ni scanner connecté ni privilèges particuliers. Les fichiers dans `_testing_tools/fixtures` proviennent des échanges enregistrés sur le SV600 sous Ubuntu le 28 novembre 2026. Ils comprennent les attributs sysfs des deux fonctions USB, le descripteur du scanner, la lecture des paramètres, trois lectures autour de l’appui physique sur Scan et une capture couleur complète.
 
 Le rejeu vérifie les octets envoyés, l’ordre des transferts, les longueurs, les états du panneau, le rejet d’un transfert tronqué et la fin de flux SANE. Les données d’image sont remplacées par un motif déterministe de la même longueur. Le fichier PPM et le raster SANE sont vérifiés indépendamment.
 
@@ -129,3 +129,19 @@ Pendant une acquisition, un appui bref sur **Stop** interrompt la lecture. Le ba
 La trace `cancel.usb` contient un appui physique pendant le transfert du raster, suivi de la commande `f1 04` et du statut de succès du scanner. Lors de cet essai, l’éclairage s’est éteint et la tête a continué à bouger. Une nouvelle numérisation complète a ensuite réussi sans redémarrage. Les tests rejouent la capture interrompue en ligne de commande et via SANE, ainsi que la capture complète.
 
 `make test` rejoue aussi ces échanges dans le processus lancé par le service du bouton, avec un dossier de destination temporaire. **Scan** doit y créer un seul PPM complet, dont chaque octet est comparé au résultat du rejeu en ligne de commande. **Scan puis Stop** doit préserver ce fichier et laisser le dossier sans nouveau fichier ni fichier temporaire. Le test lance directement le même programme et le même mode que l’unité utilisateur systemd.
+
+## Organisation des sources
+
+Chaque dossier source correspond à une responsabilité. Les en-têtes, implémentations et tests C propres au composant sont colocés et les tests C portent le suffixe `__test.c`.
+
+| Dossier | Responsabilité |
+| --- | --- |
+| `usb/` | Découverte du scanner et transport USB |
+| `panel/` | Lecture des boutons |
+| `scanner/` | Protocole de numérisation et d’annulation |
+| `capture/` | Écriture de l’image PPM |
+| `button-service/` | Déclenchement par bouton et publication des fichiers |
+| `sane/` | Backend SANE |
+| `cli/` | Point d’entrée de la commande |
+
+Les scénarios qui exercent plusieurs composants sont lancés à la racine par `integration__test.sh`. Les outils de capture et de rejeu ainsi que les traces USB partagées sont dans `_testing_tools/`.

@@ -25,7 +25,7 @@ int __wrap_sv600_find(char *path)
             exit(ferror(trace) ? 2 : 0);
         ungetc(next, trace);
     }
-    strcpy(path, "tests/fixtures/device-descriptor.bin");
+    strcpy(path, "_testing_tools/fixtures/device-descriptor.bin");
     return 1;
 }
 
