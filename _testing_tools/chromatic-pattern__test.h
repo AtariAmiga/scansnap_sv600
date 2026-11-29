@@ -1,7 +1,7 @@
 #ifndef SV600_CHROMATIC_PATTERN_TEST_H
 #define SV600_CHROMATIC_PATTERN_TEST_H
 
-#include "scanner/scanner.h"
+#include "scanner-protocol/scanner-protocol.h"
 #include <stddef.h>
 
 /* Generated ink strokes with a known channel offset at the pixel level. */

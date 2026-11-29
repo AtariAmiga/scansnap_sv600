@@ -27,7 +27,7 @@ Le composant `SshResident` de ScanSnap Home 4.1.0 contient le contrôleur `SSDev
 | `0x10015b878` | `SetWindow` | Envoie SET WINDOW avec huit octets d’en-tête suivis d’un descripteur de 64 octets. |
 | `0x10015cb1e` | `Scan` | Envoie le CDB `1b 00 00 00 01 00`, suivi d’un octet nul, puis lit le statut. |
 
-La sonde `scanner/scanner.c` teste les trois derniers échanges avec une zone d’essai à 300 dpi. Elle ne reproduit pas encore l’initialisation de la caméra, l’exploitation des paramètres EEPROM, ni la lecture et le traitement de l’image. Un statut de succès pour SCAN signifierait que l’appareil a accepté la commande. Une image exploitable reste le critère de validation du pilote.
+La sonde `scanner-protocol/scanner-protocol.c` teste les trois derniers échanges avec une zone d’essai à 300 dpi. Elle ne reproduit pas encore l’initialisation de la caméra, l’exploitation des paramètres EEPROM, ni la lecture et le traitement de l’image. Un statut de succès pour SCAN signifierait que l’appareil a accepté la commande. Une image exploitable reste le critère de validation du pilote.
 
 ```sh
 make build/sv600-capture
@@ -64,7 +64,7 @@ Après le retour du voyant bleu, SANE a de nouveau identifié le scanner. La lec
 
 ## Acquisition couleur validée sur Ubuntu
 
-L’activation du flux UVC n’a pas résolu l’erreur de démarrage. L’ajout de la table gamma linéaire de Ricoh a permis au scanner d’accepter SCAN. La table se charge avec SEND `2a 00 83 00 00 00 00 01 0a 00` et un bloc de 266 octets. La sonde attend ensuite la disponibilité avec `f1 10` et reçoit les pixels avec READ `28`. Pour la fenêtre testée de 22 400 × 17 408 unités, le scanner livre 5 572 × 4 352 pixels RGB entrelacés sur 8 bits. La deuxième capture a validé la longueur exacte du raster et produit le fichier `sv600-premiere-image.png`.
+L’activation du flux UVC n’a pas résolu l’erreur de démarrage. L’ajout de la table gamma linéaire de Ricoh a permis au scanner d’accepter SCAN. La table se charge avec SEND `2a 00 83 00 00 00 00 01 0a 00` et un bloc de 266 octets. La sonde attend ensuite la disponibilité avec `f1 10` et reçoit les pixels avec READ `28`. Pour la fenêtre testée de 22 400 × 17 408 unités, le scanner livre 5 572 × 4 352 pixels RGB entrelacés sur 8 bits. La deuxième capture a validé la longueur exacte du raster.
 
 ```sh
 make build/sv600-capture
@@ -136,23 +136,29 @@ Chaque dossier source correspond à une responsabilité. Les en-têtes, impléme
 
 | Dossier | Responsabilité |
 | --- | --- |
-| `usb/` | Découverte du scanner et transport USB |
-| `panel/` | Lecture des boutons |
-| `scanner/` | Protocole de numérisation et d’annulation |
-| `capture/` | Écriture de l’image PPM |
-| `button-service/` | Déclenchement par bouton et publication des fichiers |
-| `sane/` | Backend SANE |
-| `cli/` | Point d’entrée de la commande |
+| `usb-transport/` | Découverte du scanner et transport USB |
+| `scan-buttons/` | Lecture des boutons |
+| `scanner-protocol/` | Protocole de numérisation et d’annulation |
+| `ppm-capture/` | Écriture de l’image PPM |
+| `scan-button-service/` | Déclenchement par bouton et publication des fichiers |
+| `sane-backend/` | Backend SANE |
+| `geometric-correction/` | Calibration de la mire et redressement des images |
+| `rgb-alignment/` | Recalage des canaux rouge et bleu sur le vert pour réduire les franges |
+| `book-page-split/` | Détection de la reliure et séparation des deux pages |
+| `book-page-dewarp/` | Estimation de la courbure et redressement d’une page |
+| `command-line/` | Point d’entrée de la commande |
 
-Les scénarios qui exercent plusieurs composants sont lancés à la racine par `integration__test.sh`. Les outils de capture et de rejeu ainsi que les traces USB partagées sont dans `_testing_tools/`.
+Les scénarios qui exercent plusieurs composants sont lancés à la racine par `integration__test.sh` et `book-dewarp-integration__test.sh`. Les outils de capture et de rejeu ainsi que les traces USB partagées sont dans `_testing_tools/`.
+
+La mire brute est conservée dans `geometric-correction/fixtures/calibration/`, auprès de son test. Le découpage de livre et le recalage RVB utilisent des images synthétiques générées dans leurs tests C. La numérisation brute du livre a servi à la validation manuelle.
 
 ## Calibration géométrique et netteté
 
-Le composant `geometry/` calibre une capture brute de la mire à partir de ses pixels. Il recherche les lignes principales du quadrillage dans des zones attendues, puis calcule un maillage inverse à partir de leur position. Les lignes verticales sont échantillonnées à huit hauteurs pour suivre leur courbure. La correction redresse la zone couverte par neuf cellules sur six. Les zones hors de ce quadrillage sont recadrées.
+Le composant `geometric-correction/` calibre une capture brute de la mire à partir de ses pixels. Il recherche les lignes principales du quadrillage dans des zones attendues, puis calcule un maillage inverse à partir de leur position. Les lignes verticales sont échantillonnées à huit hauteurs pour suivre leur courbure. La correction redresse la zone couverte par neuf cellules sur six. Les zones hors de ce quadrillage sont recadrées.
 
 ```sh
 make build/sv600-calibrate
-gzip -dc _testing_tools/fixtures/calibration/mire-sv600-brute.ppm.gz > /tmp/mire-sv600.ppm
+gzip -dc geometric-correction/fixtures/calibration/mire-sv600-brute.ppm.gz > /tmp/mire-sv600.ppm
 build/sv600-calibrate /tmp/mire-sv600.ppm > mire-sv600-redressee.ppm
 make test-geometry
 ```
@@ -171,9 +177,10 @@ Pour une capture brute via SANE, désactiver `geometry-correction` et `rgb-align
 scanimage -d sv600:usb --geometry-correction=no --rgb-alignment=no --format=png > capture-brute.png
 ```
 
+
 ## Séparer les pages d’un livre
 
-Pour préserver les marges du livre, l’outil de séparation utilise la numérisation brute. Il cherche les pages claires sur un fond plus sombre, repère le creux formé par la reliure au bas du livre et produit un recadrage par page. Placez le livre avec la reliure à peu près verticale et visible jusqu’au bas des pages.
+L’outil de séparation cherche les pages claires sur un fond plus sombre, repère le creux formé par la reliure au bas du livre et produit un recadrage par page. Placez le livre avec la reliure à peu près verticale et visible jusqu’au bas des pages.
 
 ```sh
 make build/sv600-split-book
@@ -181,8 +188,18 @@ scanimage -d sv600:usb --geometry-correction=no --rgb-alignment=no --format=pnm 
 build/sv600-split-book livre-brut.ppm page-gauche.ppm page-droite.ppm
 ```
 
-La séparation conserve la courbure naturelle des pages. `make test` vérifie la détection d’une reliure décalée sur une double page synthétique et le rejet d’une page unique.
+Pour obtenir deux pages rectangulaires, préparez d’abord la capture brute avec le profil du SV600. Cette étape réaligne les canaux RVB puis corrige le trapèze en prolongeant le maillage de calibration au-delà du recadrage SANE habituel.
 
-Le découpage applique aussi le recalage RVB du composant `chromatic/`. Il compare les gradients du rouge et du bleu à ceux du vert, mesure le décalage par bandes horizontales, puis interpole les décalages entre bandes avant de produire chaque page. Sur le livre testé, le décalage vertical varie avec la hauteur de la page. La correction conserve les couleurs du document. Le test synthétique vérifie la réduction des franges sur des traits noirs et la conservation d’une plage de couleur uniforme.
+```sh
+make build/sv600-prepare-book build/sv600-split-book
+build/sv600-prepare-book < livre-brut.ppm > livre-calibre.ppm
+build/sv600-split-book --dewarp --no-rgb livre-calibre.ppm gauche-redressee.ppm droite-redressee.ppm
+```
+
+Le redressement fonctionne aussi sur un PPM déjà calibré. Il ajuste les splines du haut et du bas sur les deux côtés, interpole séparément de chaque côté de la reliure, puis rassemble les deux côtés pour redresser la double page sur un seul raster. La coupe intervient ensuite à la position de la reliure dans ce raster. Les deux pages ont ainsi la même hauteur. Si les contours sont insuffisants, le programme livre le recadrage et le signale. Le modèle peut laisser une courbure résiduelle si les lignes imprimées s’écartent des courbes interpolées.
+
+`make test-book-dewarp` vérifie le redressement de deux courbures opposées synthétiques et mesure le redressement d’une ligne du quadrillage sur chaque page sur la capture brute du cahier dans `book-page-dewarp/fixtures/`.
+
+Le découpage applique aussi le recalage RVB du composant `rgb-alignment/`. Il compare les gradients du rouge et du bleu à ceux du vert, mesure le décalage par bandes horizontales, puis interpole les décalages entre bandes avant de produire chaque page. Sur le livre testé, le décalage vertical varie avec la hauteur de la page. La correction conserve les couleurs du document. Le test synthétique vérifie la réduction des franges sur des traits noirs et la conservation d’une plage de couleur uniforme.
 
 À partir de la version 0.1.3, **Simple Scan** reçoit le recalage RVB par défaut via `sv600:usb`. SANE mesure les décalages dans le raster acquis et aligne les canaux avant le redressement géométrique. L’option `rgb-alignment` permet de désactiver ce traitement indépendamment de `geometry-correction`. Avec la correction géométrique désactivée seule, le backend conserve le champ complet et réduit les franges.
