@@ -3,6 +3,12 @@
 
 #include "book-page-split/book-page-split.h"
 
+enum { BOOK_TRACE_STEPS = 6 };
+
+/* A sampled source curve for level 0 (top) through BOOK_TRACE_STEPS (bottom). */
+typedef void (*BookTrace)(void *context, unsigned side, unsigned level,
+                          const double *x, const double *y, unsigned count);
+
 typedef struct {
     uint8_t *pixels;
     unsigned width, height, spine;
@@ -12,6 +18,7 @@ typedef struct {
  * estimates in the source image. On success the caller owns spread->pixels.
  * Return 1 on success, 0 if contours are insufficient, or -1 on error. */
 int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
-                       const BookPage bounds[2], BookSpread *spread);
+                       const BookPage bounds[2], BookSpread *spread,
+                       BookTrace trace, void *context);
 
 #endif

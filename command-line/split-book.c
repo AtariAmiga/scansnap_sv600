@@ -79,22 +79,73 @@ static int save_ppm(const char *path, const uint8_t *rgb, unsigned width, BookPa
     return failed ? -1 : 0;
 }
 
+
+
+typedef struct {
+    FILE *file;
+    double outer[2][2][2];
+    double inner[2][2][2];
+} ContourPlot;
+
+static void trace_curve(void *context, unsigned side, unsigned level,
+                        const double *x, const double *y, unsigned count)
+{
+    ContourPlot *plot = context;
+    int border = level == 0 || level == BOOK_TRACE_STEPS;
+    const char *color = border ? (side ? "#ff654d" : "#ffa020") :
+                                 (side ? "#569fff" : "#00dff4");
+    fprintf(plot->file, "<polyline fill=\"none\" stroke=\"%s\" stroke-width=\"%u\" points=\"",
+            color, border ? 20u : 11u);
+    for (unsigned i = 0; i < count; ++i)
+        fprintf(plot->file, "%.2f,%.2f ", x[i], y[i]);
+    fputs("\"/>\n", plot->file);
+    if (border) {
+        unsigned end = level != 0;
+        unsigned outside = side ? count - 1 : 0;
+        unsigned inside = side ? 0 : count - 1;
+        plot->outer[side][end][0] = x[outside];
+        plot->outer[side][end][1] = y[outside];
+        plot->inner[side][end][0] = x[inside];
+        plot->inner[side][end][1] = y[inside];
+    }
+}
+
+static int finish_plot(ContourPlot *plot)
+{
+    for (unsigned side = 0; side < 2; ++side) {
+        const double *top = plot->outer[side][0], *bottom = plot->outer[side][1];
+        fprintf(plot->file, "<path fill=\"none\" stroke=\"#8dfa55\" stroke-width=\"20\" "
+                "d=\"M %.2f %.2f L %.2f %.2f\"/>\n", top[0], top[1], bottom[0], bottom[1]);
+    }
+    fprintf(plot->file, "<path fill=\"none\" stroke=\"#fff061\" stroke-width=\"19\" "
+            "stroke-dasharray=\"56 34\" d=\"M %.2f %.2f L %.2f %.2f\"/>\n",
+            plot->inner[0][0][0], (plot->inner[0][0][1] + plot->inner[1][0][1]) / 2,
+            plot->inner[0][1][0], (plot->inner[0][1][1] + plot->inner[1][1][1]) / 2);
+    int failed = fputs("</svg>\n", plot->file) == EOF || ferror(plot->file);
+    return fclose(plot->file) == EOF || failed;
+}
 int main(int argc, char **argv)
 {
     const char *program = argv[0];
     int dewarp = 0, align_rgb = 1;
+    const char *contour_path = NULL;
     while (argc > 4) {
         if (!strcmp(argv[1], "--dewarp"))
             dewarp = 1;
         else if (!strcmp(argv[1], "--no-rgb"))
             align_rgb = 0;
-        else
+        else if (argc > 5 && !strcmp(argv[1], "--contours") && !contour_path) {
+            contour_path = argv[2];
+            --argc;
+            ++argv;
+        } else
             break;
         --argc;
         ++argv;
     }
-    if (argc != 4 || !strcmp(argv[2], argv[3])) {
-        fprintf(stderr, "Usage : %s [--dewarp] [--no-rgb] DOUBLE-PAGE.ppm GAUCHE.ppm DROITE.ppm\n", program);
+    if (argc != 4 || !strcmp(argv[2], argv[3]) ||
+        (contour_path && (!dewarp || !strcmp(contour_path, argv[2]) || !strcmp(contour_path, argv[3])))) {
+        fprintf(stderr, "Usage : %s [--dewarp] [--no-rgb] [--contours TRACE.svg] DOUBLE-PAGE.ppm GAUCHE.ppm DROITE.ppm\n", program);
         return 2;
     }
     FILE *file = fopen(argv[1], "rb");
@@ -121,7 +172,29 @@ int main(int argc, char **argv)
         }
         align_rgb = 0;
         BookSpread spread;
-        int result = book_spread_dewarp(rgb, width, height, pages, &spread);
+        ContourPlot plot = {0};
+        if (contour_path) {
+            plot.file = fopen(contour_path, "wx");
+            if (!plot.file) {
+                perror(contour_path);
+                free(rgb);
+                return 1;
+            }
+            fprintf(plot.file, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %u %u\">\n", width, height);
+        }
+        int result = book_spread_dewarp(rgb, width, height, pages, &spread,
+                                        plot.file ? trace_curve : NULL, &plot);
+        if (plot.file) {
+            if (result <= 0) {
+                fclose(plot.file);
+                remove(contour_path);
+            } else if (finish_plot(&plot)) {
+                remove(contour_path);
+                free(spread.pixels);
+                free(rgb);
+                return 1;
+            }
+        }
         if (result < 0) {
             free(rgb);
             fprintf(stderr, "Impossible de redresser la double page.\n");

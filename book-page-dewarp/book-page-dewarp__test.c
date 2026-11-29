@@ -42,7 +42,7 @@ static void synthetic_spread(void)
 
     // 2. Redresser ensemble les deux côtés et vérifier le trait à la coupe.
     BookSpread spread;
-    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread) == 1);
+    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread, NULL, NULL) == 1);
     assert(spread.width < WIDTH && spread.height < HEIGHT);
     assert(spread.spine > WIDTH / 3 && spread.spine < WIDTH * 2 / 3);
     unsigned seam_row = line_row(&spread, spread.spine);
@@ -53,11 +53,55 @@ static void synthetic_spread(void)
 
     // 3. Ignorer une image uniforme dépourvue de contours exploitables.
     memset(source, 230, bytes);
-    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread) == 0);
+    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread, NULL, NULL) == 0);
     free(source);
 }
 
 
+
+static void record_outer_edges(void *context, unsigned side, unsigned level,
+                               const double *x, const double *y, unsigned count)
+{
+    double *outer = context;
+    if (level == BOOK_TRACE_STEPS / 2)
+        outer[side] = x[side ? count - 1 : 0];
+    if (level == BOOK_TRACE_STEPS)
+        outer[2 + side] = y[side ? count - 1 : 0];
+}
+
+static void nested_spread(void)
+{
+    enum { WIDTH = 640, HEIGHT = 320, SEAM = WIDTH / 2 };
+    const BookPage bounds[] = {{0, 0, SEAM, HEIGHT}, {SEAM, 0, WIDTH, HEIGHT}};
+    uint8_t *source = malloc((size_t)WIDTH * HEIGHT * 3);
+    assert(source);
+
+    // 1. Superposer des feuilles claires et un court trait imprimé.
+    for (int y = 0; y < HEIGHT; ++y) {
+        for (int x = 0; x < WIDTH; ++x) {
+            int edge = x < SEAM ? x : WIDTH - 1 - x;
+            int value = (y >= 32 && y < 285 && edge >= 9) ? 230 : 20;
+            if (y >= 40 && y < 280) {
+                if (abs(edge - 25) <= 1)
+                    value = 209;
+                if ((y < 263 && abs(edge - 42) <= 1) || (abs(edge - 62) <= 1 && y > 90 && y < 137))
+                    value = 168;
+            }
+            memset(source + 3 * (y * WIDTH + x), value, 3);
+        }
+    }
+
+    // 2. Vérifier que les deux coupes suivent les feuilles du dessus.
+    BookSpread spread;
+    double outer[4] = {0};
+    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread, record_outer_edges, outer) == 1);
+    assert(outer[0] >= 40 && outer[0] <= 47);
+    assert(outer[1] >= WIDTH - 48 && outer[1] <= WIDTH - 41);
+    assert(outer[2] >= 258 && outer[2] <= 266);
+    assert(outer[3] >= 258 && outer[3] <= 266);
+    free(spread.pixels);
+    free(source);
+}
 
 static int blue_ink(const uint8_t *image, unsigned width, unsigned x, unsigned y)
 {
@@ -107,6 +151,7 @@ int main(int argc, char **argv)
 {
     if (argc == 1) {
         synthetic_spread();
+        nested_spread();
         return 0;
     }
     assert(argc == 5);

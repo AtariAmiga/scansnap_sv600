@@ -13,7 +13,8 @@ typedef struct {
 
 typedef struct {
     double upper[COLUMNS], lower[COLUMNS];
-    double left[COLUMNS], right[COLUMNS];
+    double intercept, slope;
+    int nested;
     unsigned width, height;
 } PageCurves;
 
@@ -156,7 +157,144 @@ static void sample_rgb(const uint8_t *source, unsigned width, unsigned height,
     }
 }
 
-static int find_curves(PageView view, PageCurves *curves)
+static int fit_outer_edge(PageCurves *curves, const int edge[COLUMNS], int start, int end)
+{
+    for (int pass = 0; pass < 2; ++pass) {
+        double sx = 0, sy = 0, syy = 0, sxy = 0;
+        unsigned points = 0;
+        for (int i = start; i <= end; ++i) {
+            double x = edge[i];
+            double y = ruled_y(curves->upper, curves->lower, x, (double)i / (COLUMNS - 1));
+            if (pass && fabs(x - curves->intercept - curves->slope * y) > 2.5)
+                continue;
+            sx += x;
+            sy += y;
+            syy += y * y;
+            sxy += x * y;
+            ++points;
+        }
+        double variance = points * syy - sy * sy;
+        if (points < 2 || variance <= 0)
+            return pass != 0;
+        curves->slope = (points * sxy - sx * sy) / variance;
+        curves->intercept = (sx - curves->slope * sy) / points;
+    }
+    return 1;
+}
+
+
+/* Page edges between light sheets appear as a narrow dark rule with paper
+ * on both sides. Score a line across the page height, not isolated marks. */
+enum { EDGE_ROWS = 48, EDGE_DEPTH = 48, EDGE_BANDS = 4 };
+
+static int edge_shadow(PageView view, int x, unsigned y, int flank, int threshold)
+{
+    if (x < flank || x + flank >= (int)view.width)
+        return 0;
+    const uint8_t *row = view.pixels + 3 * (size_t)y * view.stride;
+    int left = light(row + 3 * (x - flank));
+    int right = light(row + 3 * (x + flank));
+    if (left < threshold || right < threshold)
+        return 0;
+    int middle = light(row + 3 * x);
+    int contrast = (left < right ? left : right) - middle;
+    return contrast > 0 ? contrast : 0;
+}
+
+static double find_inner_edge(PageView view, PageCurves *curves, int right, int threshold)
+{
+    double sx = (view.width - 1.0) / (COLUMNS - 1);
+    int direction = right ? -1 : 1;
+    double step = sx / 2;
+    int flank = (int)fmax(3, sx * 0.9);
+    double rows[EDGE_ROWS];
+    int shadows[EDGE_ROWS][EDGE_DEPTH];
+    double outer = fmin(COLUMNS - 1, fmax(0, curves->intercept));
+    for (int i = 0; i < EDGE_ROWS; ++i) {
+        double v = (0.07 + 0.86 * i / (EDGE_ROWS - 1));
+        rows[i] = ruled_y(curves->upper, curves->lower, outer + direction * 8, v);
+        unsigned y = lround(rows[i]);
+        double edge = sx * (curves->intercept + curves->slope * y);
+        for (int j = 0; j < EDGE_DEPTH; ++j) {
+            int center = lround(edge + direction * step * j);
+            int peak = 0;
+            int radius = (int)fmax(1, step / 2);
+            for (int x = center - radius; x <= center + radius; ++x) {
+                int contrast = edge_shadow(view, x, y, flank, threshold);
+                if (contrast > peak)
+                    peak = contrast;
+            }
+            shadows[i][j] = peak;
+        }
+    }
+
+    double best = 0, best_depth = 0;
+    int best_top = 0, best_bottom = 0;
+    for (int a = 4; a < EDGE_DEPTH - 3; ++a) {
+        for (int b = 4; b < EDGE_DEPTH - 3; ++b) {
+            int votes[EDGE_BANDS] = {0};
+            double score = 0;
+            for (int i = 0; i < EDGE_ROWS; ++i) {
+                int j = (a * (EDGE_ROWS - 1 - i) + b * i + EDGE_ROWS / 2) / (EDGE_ROWS - 1);
+                int contrast = 0;
+                for (int d = -2; d <= 2; ++d) {
+                    int strength = shadows[i][j + d] - 3 * abs(d);
+                    if (strength > contrast)
+                        contrast = strength;
+                }
+                votes[i / (EDGE_ROWS / EDGE_BANDS)] += contrast >= 8;
+                score += fmin(contrast, 32);
+            }
+            int covered = 0;
+            for (int band = 0; band < EDGE_BANDS; ++band)
+                covered += votes[band] >= EDGE_ROWS / EDGE_BANDS / 2;
+            double depth = (a + b) / 2.0;
+            /* A slight preference for interior lines with comparable evidence. */
+            score += 2 * depth;
+            if (covered == EDGE_BANDS && score > best) {
+                best = score;
+                best_top = a;
+                best_bottom = b;
+                best_depth = depth;
+            }
+        }
+    }
+    if (best == 0)
+        return 0;
+
+    /* Refit the detected peaks rather than keeping the coarse search grid. */
+    double sum_x = 0, sum_y = 0, sum_yy = 0, sum_xy = 0;
+    unsigned points = 0;
+    for (int i = 0; i < EDGE_ROWS; ++i) {
+        int j = (best_top * (EDGE_ROWS - 1 - i) + best_bottom * i +
+                 EDGE_ROWS / 2) / (EDGE_ROWS - 1);
+        int peak = j, score = 0;
+        for (int d = -2; d <= 2; ++d) {
+            int strength = shadows[i][j + d] - 3 * abs(d);
+            if (strength > score) {
+                score = strength;
+                peak = j + d;
+            }
+        }
+        if (score < 8)
+            continue;
+        double y = rows[i], x = direction * peak / 2.0;
+        sum_x += x;
+        sum_y += y;
+        sum_xy += x * y;
+        sum_yy += y * y;
+        ++points;
+    }
+    double variance = points * sum_yy - sum_y * sum_y;
+    if (points < 2 || variance <= 0)
+        return 0;
+    double slope = (points * sum_xy - sum_x * sum_y) / variance;
+    const double trim = 0.85;
+    curves->intercept += (sum_x - slope * sum_y) / points + direction * trim;
+    curves->slope += slope;
+    return best_depth * step + trim * sx;
+}
+static int find_curves(PageView view, PageCurves *curves, int outer_is_right)
 {
     unsigned width = view.width, height = view.height;
     if (width < COLUMNS || height < ROWS)
@@ -234,11 +372,13 @@ static int find_curves(PageView view, PageCurves *curves)
     }
     double total_width = 0;
     for (int i = 0; i < COLUMNS; ++i) {
-        curves->left[i] = smoothed(left, i, start, end);
-        curves->right[i] = smoothed(right, i, start, end);
-        total_width += curves->right[i] - curves->left[i];
+        total_width += smoothed(right, i, start, end) - smoothed(left, i, start, end);
     }
-    curves->width = 1 + lround(total_width * sx / COLUMNS);
+    if (!fit_outer_edge(curves, outer_is_right ? right : left, start, end))
+        return 0;
+    double inset = find_inner_edge(view, curves, outer_is_right, threshold);
+    curves->nested = inset > 0;
+    curves->width = 1 + lround(total_width * sx / COLUMNS - inset);
     curves->height = 1 + lround(total_height / (last - first + 1));
     return 1;
 }
@@ -272,13 +412,238 @@ static double spine_offset(const uint8_t *source, unsigned width, unsigned seam,
     return offset;
 }
 
+
+typedef struct {
+    double value, slope;
+    int valid;
+} EdgeAnchor;
+
+typedef struct {
+    EdgeAnchor outer[2], inner[2];
+} PageAnchors;
+
+
+/* The lower notch provides the bottom of the fold. Near the top, follow the
+ * narrow gutter instead of letting the broad shadow through the book vote. */
+static double refine_spine_top(const uint8_t *source, unsigned width, double seam,
+                               double top, double bottom, double rough, unsigned radius)
+{
+    int search = radius / 3;
+    double best = 0, refined = rough;
+    for (int shift = -search; shift <= search; shift += 2) {
+        double dark = 0;
+        unsigned dark_rows = 0;
+        for (int i = 1; i <= 18; ++i) {
+            double v = i / 100.0;
+            unsigned y = lround(top + (bottom - top) * v);
+            unsigned x = lround(seam + (rough + shift) * (1 - v));
+            const uint8_t *center = source + 3 * ((size_t)y * width + x);
+            int left = light(center - 24), right = light(center + 24);
+            int level = light(center);
+            int shadow = (left < right ? left : right) - level;
+            if (shadow >= 3) {
+                dark += fmin(20, shadow);
+                ++dark_rows;
+            }
+        }
+        double score = dark_rows >= 10 ? dark : 0;
+        score -= 0.45 * abs(shift);
+        if (score > best) {
+            best = score;
+            refined = rough + shift;
+        }
+    }
+    return best >= 140 ? refined : rough;
+}
+
+static double find_gutter_start(const uint8_t *source, unsigned width, unsigned height,
+                                double seam, double top, double bottom, double offset)
+{
+    int start = (int)fmax(0, top - height / 45.0);
+    int end = (int)fmin(height - 1, top + height / 80.0);
+    unsigned run = 0;
+    for (int y = start; y <= end; ++y) {
+        double v = (y - top) / (bottom - top);
+        unsigned x = lround(seam + offset * (1 - v));
+        const uint8_t *row = source + 3 * (size_t)y * width;
+        int strong = 0;
+        for (int d = -4; d <= 4; ++d) {
+            const uint8_t *pixel = row + 3 * ((int)x + d);
+            int left = light(pixel - 24), right = light(pixel + 24);
+            int contrast = (left < right ? left : right) - (int)light(pixel);
+            strong |= contrast >= 15 && left >= 112 && right >= 112;
+        }
+        run = strong ? run + 1 : 0;
+        if (run == 12)
+            return y - 11;
+    }
+    return -1;
+}
+static int row_light(PageView view, unsigned x, unsigned y)
+{
+    return light(view.pixels + 3 * ((size_t)y * view.stride + x));
+}
+
+/* Refine the broad luminance mask with the actual transition into the paper. */
+static int paper_transition(PageView view, unsigned x, double estimate, int bottom,
+                            unsigned radius, int inner)
+{
+    enum { HALF = 5 };
+    int center = lround(estimate);
+    int begin = center - (int)radius;
+    int end = center + (int)radius;
+    if (begin < HALF)
+        begin = HALF;
+    if (end >= (int)view.height - HALF)
+        end = (int)view.height - HALF - 1;
+    double best = 0;
+    int position = -1;
+    for (int y = begin; y <= end; ++y) {
+        int before = 0, after = 0;
+        for (int d = 1; d <= HALF; ++d) {
+            before += row_light(view, x, y - d);
+            after += row_light(view, x, y + d);
+        }
+        if (inner && !bottom && after < HALF * 170)
+            continue;
+        int contrast = bottom ? before - after : after - before;
+        double score = contrast - 0.12 * abs(y - center);
+        if (contrast >= 80 && score > best && (bottom ? before : after) >= 5 * 115) {
+            best = score;
+            position = y;
+        }
+    }
+    return position;
+}
+
+static EdgeAnchor refine_anchor(PageView view, const double edge[COLUMNS],
+                                double corner, int inward, int bottom, int outer, double gutter_top)
+{
+    double unit = (view.width - 1.0) / (COLUMNS - 1);
+    double estimate = spline(edge, corner / unit);
+    unsigned radius = (unsigned)fmax(10, view.height / 32);
+    double sum_x = 0, sum_y = 0, sum_xy = 0, sum_xx = 0;
+    unsigned points = 0;
+    for (int i = 1; i <= 7; ++i) {
+        double x = corner + inward * unit * (i + 0.5) / (outer ? 1 : 3);
+        if (x < 0 || x > view.width - 1)
+            continue;
+        double expected = gutter_top >= 0 ? gutter_top : spline(edge, x / unit);
+        unsigned window = gutter_top >= 0 ? 20 : radius;
+        int y = paper_transition(view, lround(x), expected, bottom, window, !outer && gutter_top < 0);
+        if (y < 0)
+            continue;
+        x -= corner;
+        sum_x += x;
+        sum_y += y;
+        sum_xy += x * y;
+        sum_xx += x * x;
+        ++points;
+    }
+    double variance = points * sum_xx - sum_x * sum_x;
+    if (points < 4 || variance <= 0)
+        return (EdgeAnchor){0};
+    double slope = (points * sum_xy - sum_x * sum_y) / variance;
+    double value = (sum_y - slope * sum_x) / points;
+    if (fabs(slope) > 1 || fabs(value - estimate) > 1.15 * radius)
+        return (EdgeAnchor){0};
+    return (EdgeAnchor){value, slope, 1};
+}
+
+
+/* When the selected leaf sits over another sheet, follow its side shadow
+ * to its last sustained point. The background outline can extend below it. */
+static double bottom_of_leaf(PageView view, const PageCurves *curves,
+                             int inward, double estimate)
+{
+    if (!curves->nested)
+        return -1;
+    double unit = (view.width - 1.0) / (COLUMNS - 1);
+    int step = (int)fmax(1, view.height / 600);
+    int flank = (int)fmax(3, unit);
+    int range = (int)ceil(2 * unit);
+    int first = (int)fmax(0, estimate - view.height / 8.0);
+    int last = (int)fmin(view.height - 1, estimate);
+    int latest = -1;
+    unsigned present = 0, absent = 0;
+    int strong_shadow = 0;
+    for (int y = first; y <= last; y += step) {
+        int center = lround(unit * (curves->intercept + curves->slope * y) -
+                            inward * 0.85 * unit);
+        int peak = 0;
+        for (int x = center - range; x <= center + range; ++x) {
+            int strength = edge_shadow(view, x, y, flank, 105);
+            if (strength > peak)
+                peak = strength;
+        }
+        if (y < first + (last - first) / 2 && peak > strong_shadow)
+            strong_shadow = peak;
+        int minimum_shadow = (int)fmax(9, 0.36 * strong_shadow);
+        if (peak >= minimum_shadow) {
+            latest = y;
+            ++present;
+            absent = 0;
+        } else if (++absent * step > view.height / 70 && present * step > view.height / 35) {
+            break;
+        }
+    }
+    if (present * step <= view.height / 35 || latest < 0 ||
+        estimate - latest < view.height / 100.0 || estimate - latest > view.height / 13.0)
+        return -1;
+    return latest;
+}
+
+static EdgeAnchor refine_nested_bottom(PageView view, const PageCurves *curves, int inward,
+                                        double corner, double estimate)
+{
+    double endpoint = bottom_of_leaf(view, curves, inward, estimate);
+    if (endpoint < 0)
+        return (EdgeAnchor){0};
+    double unit = (view.width - 1.0) / (COLUMNS - 1);
+    double near_x = corner + inward * view.width / 5.0;
+    double near_y = spline(curves->lower, near_x / unit);
+    return (EdgeAnchor){endpoint, (near_y - endpoint) / (near_x - corner), 1};
+}
+static double smooth_weight(double x)
+{
+    x = fmax(0, fmin(1, x));
+    return x * x * (3 - 2 * x);
+}
+
+static double anchored_y(const PageCurves *curves, const PageAnchors *anchors,
+                         double u, double v, double from_outer,
+                         double outer_x, double inner_x, double unit)
+{
+    double y[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        const double *edge = i ? curves->lower : curves->upper;
+        y[i] = spline(edge, u);
+        if (anchors->outer[i].valid) {
+            double blend = smooth_weight(1 - from_outer / 0.20);
+            double target = anchors->outer[i].value + (u * unit - outer_x) * anchors->outer[i].slope;
+            y[i] += blend * (target - y[i]);
+        }
+        if (anchors->inner[i].valid) {
+            double blend = smooth_weight(1 - (1 - from_outer) / 0.10);
+            double adjustment = anchors->inner[i].value - spline(edge, inner_x / unit);
+            y[i] += blend * adjustment;
+        }
+    }
+    return (1 - v) * y[0] + v * y[1];
+}
 static void render_half(const uint8_t *source, unsigned width, unsigned height,
-                        const PageCurves *curves, BookPage bounds, int right,
+                        const PageCurves *curves, const PageAnchors *anchors, BookPage bounds, int right,
                         double v, double spine_x,
-                        uint8_t *row, unsigned columns)
+                        uint8_t *row, unsigned columns, BookTrace trace, void *context, unsigned level)
 {
     double sx = (bounds.right - bounds.left - 1.0) / (COLUMNS - 1);
-    double outer = spline(right ? curves->right : curves->left, v * (COLUMNS - 1));
+    /* Intersect x(y) with the interpolated top/bottom curve. Outside
+     * the sampled contour, the spline uses its nearest endpoint. */
+    double outer = curves->intercept + curves->slope *
+                   ruled_y(curves->upper, curves->lower, COLUMNS / 2, v);
+    for (unsigned i = 0; i < 12; ++i)
+        outer = curves->intercept + curves->slope *
+                anchored_y(curves, anchors, outer, v, 0, outer * sx, spine_x - bounds.left, sx);
     double outer_x = bounds.left + outer * sx;
     double xs[COLUMNS], ys[COLUMNS], arc[COLUMNS];
     arc[0] = 0;
@@ -289,10 +654,13 @@ static void render_half(const uint8_t *source, unsigned width, unsigned height,
         double u = (xs[i] - bounds.left) / sx;
         /* Each side keeps its source height at the cut. The gutter only
          * shares an x coordinate between the two curves. */
-        ys[i] = bounds.top + ruled_y(curves->upper, curves->lower, u, v);
+        ys[i] = bounds.top + anchored_y(curves, anchors, u, v, inner_weight,
+                                         outer * sx, spine_x - bounds.left, sx);
         if (i)
             arc[i] = arc[i - 1] + hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]);
     }
+    if (trace)
+        trace(context, (unsigned)right, level, xs, ys, COLUMNS);
     for (unsigned x = 0, segment = 0; x < columns; ++x) {
         /* Pixel centers on either side of the cut avoid duplicating a gutter column. */
         double distance = arc[COLUMNS - 1] * (x + 0.5) / columns;
@@ -306,23 +674,25 @@ static void render_half(const uint8_t *source, unsigned width, unsigned height,
 }
 
 int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
-                       const BookPage bounds[2], BookSpread *spread)
+                       const BookPage bounds[2], BookSpread *spread,
+                       BookTrace trace, void *context)
 {
     if (!source || !bounds || !spread || width > 20000 || height > 20000 ||
         bounds[0].right != bounds[1].left)
         return -1;
 
-    PageCurves curves[2];
+    PageCurves curves[2] = {0};
+    PageView views[2];
     for (unsigned i = 0; i < 2; ++i) {
         BookPage page = bounds[i];
         if (page.right > width || page.bottom > height ||
             page.left >= page.right || page.top >= page.bottom)
             return -1;
-        PageView view = {
+        views[i] = (PageView){
             source + 3 * ((size_t)page.top * width + page.left),
             page.right - page.left, page.bottom - page.top, width
         };
-        if (!find_curves(view, &curves[i]))
+        if (!find_curves(views[i], &curves[i], i == 1))
             return 0;
     }
 
@@ -333,6 +703,26 @@ int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
                      bounds[1].top + curves[1].lower[0]) / 2;
     unsigned radius = (unsigned)fmin(seam - bounds[0].left, bounds[1].right - seam) / 12;
     double offset = spine_offset(source, width, seam, top, bottom, radius);
+    offset = refine_spine_top(source, width, seam - 0.5, top, bottom, offset, radius);
+    double gutter_start = find_gutter_start(source, width, height, seam - 0.5, top, bottom, offset);
+    PageAnchors anchors[2] = {0};
+    for (unsigned i = 0; i < 2; ++i) {
+        double unit = (views[i].width - 1.0) / (COLUMNS - 1);
+        for (unsigned end = 0; end < 2; ++end) {
+            const double *edge = end ? curves[i].lower : curves[i].upper;
+            double y = spline(edge, i ? COLUMNS - 1 : 0);
+            double x = unit * (curves[i].intercept + curves[i].slope * y);
+            anchors[i].outer[end] = refine_anchor(views[i], edge, x, i ? -1 : 1, end, 1, -1);
+            if (end) {
+                EdgeAnchor nested = refine_nested_bottom(views[i], &curves[i], i ? -1 : 1, x,
+                                                         spline(edge, x / unit));
+                if (nested.valid)
+                    anchors[i].outer[end] = nested;
+            }
+            double fold = seam - 0.5 + (end ? 0 : offset) - bounds[i].left;
+            anchors[i].inner[end] = refine_anchor(views[i], edge, fold, i ? 1 : -1, end, 0, end || gutter_start < 0 ? -1 : gutter_start - bounds[i].top);
+        }
+    }
     unsigned left = curves[0].width, columns = left + curves[1].width;
     unsigned rows = (curves[0].height + curves[1].height) / 2;
     uint8_t *result = malloc((size_t)columns * rows * 3);
@@ -342,10 +732,12 @@ int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
         double v = (double)y / (rows - 1);
         double spine_x = seam - 0.5 + (1 - v) * offset;
         uint8_t *row = result + 3 * (size_t)y * columns;
-        render_half(source, width, height, &curves[0], bounds[0], 0,
-                    v, spine_x, row, left);
-        render_half(source, width, height, &curves[1], bounds[1], 1,
-                    v, spine_x, row + 3 * left, columns - left);
+        unsigned level = lround(v * BOOK_TRACE_STEPS);
+        BookTrace trace_row = y == (unsigned)lround((rows - 1) * level / (double)BOOK_TRACE_STEPS) ? trace : NULL;
+        render_half(source, width, height, &curves[0], &anchors[0], bounds[0], 0,
+                    v, spine_x, row, left, trace_row, context, level);
+        render_half(source, width, height, &curves[1], &anchors[1], bounds[1], 1,
+                    v, spine_x, row + 3 * left, columns - left, trace_row, context, level);
     }
     *spread = (BookSpread){result, columns, rows, left};
     return 1;
