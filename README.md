@@ -145,3 +145,18 @@ Chaque dossier source correspond à une responsabilité. Les en-têtes, impléme
 | `cli/` | Point d’entrée de la commande |
 
 Les scénarios qui exercent plusieurs composants sont lancés à la racine par `integration__test.sh`. Les outils de capture et de rejeu ainsi que les traces USB partagées sont dans `_testing_tools/`.
+
+## Calibration géométrique et netteté
+
+Le composant `geometry/` calibre une capture brute de la mire à partir de ses pixels. Il recherche les lignes principales du quadrillage dans des zones attendues, puis calcule un maillage inverse à partir de leur position. Les lignes verticales sont échantillonnées à huit hauteurs pour suivre leur courbure. La correction redresse la zone couverte par neuf cellules sur six. Les zones hors de ce quadrillage sont recadrées.
+
+```sh
+make build/sv600-calibrate
+gzip -dc _testing_tools/fixtures/calibration/mire-sv600-brute.ppm.gz > /tmp/mire-sv600.ppm
+build/sv600-calibrate /tmp/mire-sv600.ppm > mire-sv600-redressee.ppm
+make test-geometry
+```
+
+Pour appliquer le même maillage à une autre capture brute du même profil et du même plan, passez son PPM en deuxième argument. La calibration utilise les zones attendues de cette mire précise. Le décalage de la mire, la hauteur du document et un changement de profil peuvent demander une autre calibration.
+
+Le programme mesure aussi, sur la mire brute, la largeur médiane de transition de 10 % à 90 % de luminance le long de lignes verticales comparables. Sur cette capture, cette largeur est de 5,02 px à gauche, 4,63 px au centre et 5,75 px à droite. Chaque médiane porte sur 58 à 61 profils. Une transition plus courte correspond à un bord plus net. La mesure décrit cette capture et dépend notamment de la mire et du grandissement local.

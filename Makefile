@@ -39,10 +39,10 @@ deb: all
 	dpkg-deb --root-owner-group --build $(STAGE) $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb
 
 clean:
-	rm -f $(BUILD)/sv600-capture $(BUILD)/libsane-sv600.so.1 $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb
+	rm -f $(BUILD)/sv600-capture $(BUILD)/libsane-sv600.so.1 $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb $(BUILD)/sv600-calibrate $(BUILD)/test-geometry
 
 .PHONY: test
-test: $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb
+test: test-geometry $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb
 	SV600_REPLAY=_testing_tools/fixtures/parameters.usb $(BUILD)/test-usb --transport _testing_tools/fixtures/device-descriptor.bin
 	sh integration__test.sh "$(BUILD)"
 	SV600_REPLAY=_testing_tools/fixtures/capture.usb $(BUILD)/test-sane
@@ -59,3 +59,16 @@ $(BUILD)/test-sane: sane/sane__test.c sane/sane.c sane/sane.h $(DRIVER) $(DRIVER
 
 $(BUILD)/test-usb: usb/usb__test.c usb/usb.c usb/usb.h $(REPLAY) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -std=c11 $(LDFLAGS) $(REPLAY_FLAGS) -o $@ $(filter %.c,$^)
+
+$(BUILD)/sv600-calibrate: cli/calibrate.c geometry/geometry.c geometry/geometry.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -std=c11 $(LDFLAGS) -o $@ $(filter %.c,$^) -lm
+
+GEOMETRY_FIXTURE := _testing_tools/fixtures/calibration/mire-sv600-brute.ppm.gz
+
+.PHONY: test-geometry
+test-geometry: $(BUILD)/test-geometry
+	gzip -t $(GEOMETRY_FIXTURE)
+	gzip -dc $(GEOMETRY_FIXTURE) | $(BUILD)/test-geometry
+
+$(BUILD)/test-geometry: geometry/geometry__test.c geometry/geometry.c geometry/geometry.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I. -std=c11 $(LDFLAGS) -o $@ $(filter %.c,$^) -lm
