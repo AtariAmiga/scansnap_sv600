@@ -1,6 +1,7 @@
 #include "scanner/scanner.h"
 #include "usb/usb.h"
 #include "sane.h"
+#include "chromatic/chromatic.h"
 #include "geometry/geometry.h"
 #include "geometry-profile.h"
 
@@ -17,6 +18,8 @@ typedef struct {
     size_t available;
     size_t remaining;
     int corrected;
+    int aligned;
+    int raster_ready;
     int next_row;
     uint8_t *raw;
     volatile sig_atomic_t cancelled;
@@ -34,13 +37,17 @@ static const SANE_Option_Descriptor options[] = {
      .cap=SANE_CAP_SOFT_DETECT},
     {.name="geometry-correction", .title="Geometry correction", .desc="Correct the optical distortion using the supplied SV600 calibration",
      .type=SANE_TYPE_BOOL, .unit=SANE_UNIT_NONE, .size=sizeof(SANE_Word),
+     .cap=SANE_CAP_SOFT_SELECT | SANE_CAP_SOFT_DETECT},
+    {.name="rgb-alignment", .title="RGB alignment", .desc="Align the red and blue channels to reduce colour fringes",
+     .type=SANE_TYPE_BOOL, .unit=SANE_UNIT_NONE, .size=sizeof(SANE_Word),
      .cap=SANE_CAP_SOFT_SELECT | SANE_CAP_SOFT_DETECT}
 };
-enum { OPT_COUNT, OPT_RESOLUTION, OPT_GEOMETRY };
+enum { OPT_COUNT, OPT_RESOLUTION, OPT_GEOMETRY, OPT_RGB };
 _Static_assert((int)SV600_WIDTH == (int)GEOMETRY_SOURCE_WIDTH &&
                (int)SV600_HEIGHT == (int)GEOMETRY_SOURCE_HEIGHT,
                "The calibration must match the acquisition profile.");
-_Static_assert(GEOMETRY_WIDTH * 3 <= SV600_BLOCK, "A corrected row must fit in the output buffer.");
+_Static_assert(GEOMETRY_WIDTH * 3 <= SV600_BLOCK && SV600_WIDTH * 3 <= SV600_BLOCK,
+               "An output row must fit in the output buffer.");
 _Static_assert((SV600_WIDTH * SV600_HEIGHT * 3) % SV600_BLOCK == 0,
                "Capture must consist of whole USB blocks.");
 
@@ -55,7 +62,7 @@ static void finish(Scan *scan)
 
 static void abort_pending(Scan *scan)
 {
-    if (scan->fd >= 0 && scan->remaining && !scan->next_row)
+    if (scan->fd >= 0 && scan->remaining && !scan->raster_ready)
         sv600_abort(scan->fd);
 }
 
@@ -70,6 +77,29 @@ static SANE_Status read_block(Scan *scan, uint8_t *data)
         scan->cancelled = 1;
     finish(scan);
     return scan->cancelled ? SANE_STATUS_CANCELLED : SANE_STATUS_IO_ERROR;
+}
+
+static SANE_Status prepare_raster(Scan *scan)
+{
+    const size_t bytes = (size_t)SV600_WIDTH * SV600_HEIGHT * 3;
+    for (size_t pos = 0; pos < bytes; pos += SV600_BLOCK) {
+        SANE_Status status = read_block(scan, scan->raw + pos);
+        if (status != SANE_STATUS_GOOD)
+            return status;
+    }
+    scan->raster_ready = 1;
+    if (scan->aligned && !scan->cancelled) {
+        ChromaticAlignment alignment;
+        if (chromatic_align(scan->raw, SV600_WIDTH, SV600_HEIGHT, &alignment)) {
+            finish(scan);
+            return SANE_STATUS_NO_MEM;
+        }
+    }
+    if (scan->cancelled) {
+        finish(scan);
+        return SANE_STATUS_CANCELLED;
+    }
+    return SANE_STATUS_GOOD;
 }
 
 SANE_Status ENTRY(init)(SANE_Int *version, SANE_Auth_Callback authorize)
@@ -101,6 +131,7 @@ SANE_Status ENTRY(open)(SANE_String_Const name, SANE_Handle *handle)
         return SANE_STATUS_NO_MEM;
     scan->fd = -1;
     scan->corrected = 1;
+    scan->aligned = 1;
     *handle = scan;
     return SANE_STATUS_GOOD;
 }
@@ -134,15 +165,20 @@ SANE_Status ENTRY(control_option)(SANE_Handle handle, SANE_Int option, SANE_Acti
         case OPT_COUNT: *word = sizeof options / sizeof *options; break;
         case OPT_RESOLUTION: *word = SV600_DPI; break;
         case OPT_GEOMETRY: *word = scan->corrected; break;
+        case OPT_RGB: *word = scan->aligned; break;
         }
-    } else if (option == OPT_GEOMETRY && action == SANE_ACTION_SET_VALUE) {
+    } else if ((option == OPT_GEOMETRY || option == OPT_RGB) && action == SANE_ACTION_SET_VALUE) {
         if (scan->fd >= 0)
             return SANE_STATUS_DEVICE_BUSY;
         if (*word != SANE_TRUE && *word != SANE_FALSE)
             return SANE_STATUS_INVAL;
-        scan->corrected = *word;
-        if (info)
-            *info = SANE_INFO_RELOAD_PARAMS;
+        if (option == OPT_GEOMETRY) {
+            scan->corrected = *word;
+            if (info)
+                *info = SANE_INFO_RELOAD_PARAMS;
+        } else {
+            scan->aligned = *word;
+        }
     } else {
         return SANE_STATUS_INVAL;
     }
@@ -179,7 +215,7 @@ SANE_Status ENTRY(start)(SANE_Handle handle)
             return SANE_STATUS_DEVICE_BUSY;
         return SANE_STATUS_IO_ERROR;
     }
-    if (scan->corrected) {
+    if (scan->corrected || scan->aligned) {
         scan->raw = malloc((size_t)SV600_WIDTH * SV600_HEIGHT * 3);
         if (!scan->raw) {
             finish(scan);
@@ -198,6 +234,7 @@ SANE_Status ENTRY(start)(SANE_Handle handle)
     scan->remaining = (size_t)parameters.bytes_per_line * parameters.lines;
     scan->offset = scan->available = 0;
     scan->next_row = 0;
+    scan->raster_ready = 0;
     return SANE_STATUS_GOOD;
 }
 
@@ -219,17 +256,21 @@ SANE_Status ENTRY(read)(SANE_Handle handle, SANE_Byte *data, SANE_Int capacity, 
     if (capacity <= 0)
         return capacity == 0 ? SANE_STATUS_GOOD : SANE_STATUS_INVAL;
     if (scan->offset == scan->available) {
-        if (scan->corrected) {
-            if (!scan->next_row) {
-                const size_t bytes = (size_t)SV600_WIDTH * SV600_HEIGHT * 3;
-                for (size_t pos = 0; pos < bytes; pos += SV600_BLOCK) {
-                    SANE_Status result = read_block(scan, scan->raw + pos);
-                    if (result != SANE_STATUS_GOOD)
-                        return result;
-                }
+        if (scan->raw) {
+            if (!scan->raster_ready) {
+                SANE_Status result = prepare_raster(scan);
+                if (result != SANE_STATUS_GOOD)
+                    return result;
             }
-            geometry_render_row(&sv600_calibration, scan->raw, scan->next_row++, scan->block);
-            scan->available = GEOMETRY_WIDTH * 3;
+            if (scan->corrected) {
+                geometry_render_row(&sv600_calibration, scan->raw, scan->next_row, scan->block);
+                scan->available = GEOMETRY_WIDTH * 3;
+            } else {
+                scan->available = SV600_WIDTH * 3;
+                memcpy(scan->block, scan->raw + (size_t)scan->next_row * scan->available,
+                       scan->available);
+            }
+            ++scan->next_row;
         } else {
             SANE_Status result = read_block(scan, scan->block);
             if (result != SANE_STATUS_GOOD)

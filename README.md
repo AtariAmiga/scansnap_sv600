@@ -76,10 +76,10 @@ La sonde utilise un seul profil couleur à 300 dpi. La correction optique et les
 
 ## Installation du paquet Ubuntu
 
-Sur un ordinateur Ubuntu ou Debian compatible, copiez le paquet `sane-sv600_0.1.2_amd64.deb` et installez-le depuis le dossier qui le contient.
+Sur un ordinateur Ubuntu ou Debian compatible, copiez le paquet `sane-sv600_0.1.3_amd64.deb` et installez-le depuis le dossier qui le contient.
 
 ```sh
-sudo apt install ./sane-sv600_0.1.2_amd64.deb
+sudo apt install ./sane-sv600_0.1.3_amd64.deb
 ```
 
 Débranchez puis rebranchez le câble USB du SV600 pour appliquer la règle udev. Celle-ci accorde l’accès USB à l’utilisateur de la session locale active. Pour activer le bouton dans cette session, lancez la commande suivante une fois.
@@ -165,8 +165,24 @@ Le programme mesure aussi, sur la mire brute, la largeur médiane de transition 
 
 À partir de la version 0.1.2, le backend `sv600:usb` renvoie par défaut le quadrillage redressé de 5 311 × 3 541 pixels. Dans Numériseur de documents (Simple Scan), choisir **Fujitsu ScanSnap SV600 (sv600)**. Le maillage est généré à la compilation à partir de la mire brute fournie et intégré au backend. L’image est recadrée à l’intérieur du quadrillage de calibration. Le backend reçoit le raster brut complet avant de livrer la première ligne redressée.
 
-Pour une capture brute via SANE, désactiver l’option `geometry-correction`.
+Pour une capture brute via SANE, désactiver `geometry-correction` et `rgb-alignment`.
 
 ```sh
-scanimage -d sv600:usb --geometry-correction=no --format=png > capture-brute.png
+scanimage -d sv600:usb --geometry-correction=no --rgb-alignment=no --format=png > capture-brute.png
 ```
+
+## Séparer les pages d’un livre
+
+Pour préserver les marges du livre, l’outil de séparation utilise la numérisation brute. Il cherche les pages claires sur un fond plus sombre, repère le creux formé par la reliure au bas du livre et produit un recadrage par page. Placez le livre avec la reliure à peu près verticale et visible jusqu’au bas des pages.
+
+```sh
+make build/sv600-split-book
+scanimage -d sv600:usb --geometry-correction=no --rgb-alignment=no --format=pnm > livre-brut.ppm
+build/sv600-split-book livre-brut.ppm page-gauche.ppm page-droite.ppm
+```
+
+La séparation conserve la courbure naturelle des pages. `make test` vérifie la détection d’une reliure décalée sur une double page synthétique et le rejet d’une page unique.
+
+Le découpage applique aussi le recalage RVB du composant `chromatic/`. Il compare les gradients du rouge et du bleu à ceux du vert, mesure le décalage par bandes horizontales, puis interpole les décalages entre bandes avant de produire chaque page. Sur le livre testé, le décalage vertical varie avec la hauteur de la page. La correction conserve les couleurs du document. Le test synthétique vérifie la réduction des franges sur des traits noirs et la conservation d’une plage de couleur uniforme.
+
+À partir de la version 0.1.3, **Simple Scan** reçoit le recalage RVB par défaut via `sv600:usb`. SANE mesure les décalages dans le raster acquis et aligne les canaux avant le redressement géométrique. L’option `rgb-alignment` permet de désactiver ce traitement indépendamment de `geometry-correction`. Avec la correction géométrique désactivée seule, le backend conserve le champ complet et réduit les franges.

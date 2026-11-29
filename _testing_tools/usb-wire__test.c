@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "chromatic-pattern__test.h"
 #include <linux/usbdevice_fs.h>
 #include <sys/ioctl.h>
 #include <stdarg.h>
@@ -73,8 +74,15 @@ static int replay(struct usbdevfs_bulktransfer *transfer)
     uint8_t *bytes = transfer->data;
     const char *payload = line + offset;
     if ((endpoint & 0x80) && !strcmp(payload, "pixels\n")) {
-        for (int i = 0; i < actual; ++i)
-            bytes[i] = (uint8_t)(i * 13u + 71u);
+        static size_t pixel_offset;
+        if (getenv("SV600_REPLAY_CHROMATIC")) {
+            for (int i = 0; i < actual; ++i)
+                bytes[i] = sv600_test_chromatic_pixel(pixel_offset + i);
+            pixel_offset += actual;
+        } else {
+            for (int i = 0; i < actual; ++i)
+                bytes[i] = (uint8_t)(i * 13u + 71u);
+        }
         return actual;
     }
     check(strcspn(payload, "\n") == (size_t)actual * 2, "longueur hexadécimale invalide");
