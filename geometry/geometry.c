@@ -140,28 +140,31 @@ void geometry_source_point(const Geometry *map, double x, double y, double *sx, 
     *sy = source_y(preview_y);
 }
 
+void geometry_render_row(const Geometry *map, const uint8_t *rgb, int y,
+                         uint8_t row[GEOMETRY_WIDTH * 3])
+{
+    for (int x = 0; x < GEOMETRY_WIDTH; ++x) {
+        double sx, sy;
+        geometry_source_point(map, x, y, &sx, &sy);
+        int ix = (int)sx, iy = (int)sy;
+        const uint8_t *top = pixel(rgb, ix, iy);
+        const uint8_t *bottom = pixel(rgb, ix, iy + 1);
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            double a = interpolate(top[channel], top[channel + 3], sx - ix);
+            double b = interpolate(bottom[channel], bottom[channel + 3], sx - ix);
+            row[x * 3 + channel] = lround(interpolate(a, b, sy - iy));
+        }
+    }
+}
+
 int geometry_render(const Geometry *map, const uint8_t *rgb, FILE *output)
 {
-    uint8_t *row = malloc(GEOMETRY_WIDTH * 3);
-    if (!row)
-        return -1;
+    uint8_t row[GEOMETRY_WIDTH * 3];
     int failed = fprintf(output, "P6\n%d %d\n255\n", GEOMETRY_WIDTH, GEOMETRY_HEIGHT) < 0;
     for (int y = 0; y < GEOMETRY_HEIGHT && !failed; ++y) {
-        for (int x = 0; x < GEOMETRY_WIDTH; ++x) {
-            double sx, sy;
-            geometry_source_point(map, x, y, &sx, &sy);
-            int ix = (int)sx, iy = (int)sy;
-            const uint8_t *top = pixel(rgb, ix, iy);
-            const uint8_t *bottom = pixel(rgb, ix, iy + 1);
-            for (unsigned channel = 0; channel < 3; ++channel) {
-                double a = interpolate(top[channel], top[channel + 3], sx - ix);
-                double b = interpolate(bottom[channel], bottom[channel + 3], sx - ix);
-                row[x * 3 + channel] = lround(interpolate(a, b, sy - iy));
-            }
-        }
+        geometry_render_row(map, rgb, y, row);
         failed = fwrite(row, 3, GEOMETRY_WIDTH, output) != GEOMETRY_WIDTH;
     }
-    free(row);
     return failed || fflush(output) == EOF ? -1 : 0;
 }
 

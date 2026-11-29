@@ -76,10 +76,10 @@ La sonde utilise un seul profil couleur à 300 dpi. La correction optique et les
 
 ## Installation du paquet Ubuntu
 
-Sur un ordinateur Ubuntu ou Debian compatible, copiez le paquet `sane-sv600_0.1.1_amd64.deb` et installez-le depuis le dossier qui le contient.
+Sur un ordinateur Ubuntu ou Debian compatible, copiez le paquet `sane-sv600_0.1.2_amd64.deb` et installez-le depuis le dossier qui le contient.
 
 ```sh
-sudo apt install ./sane-sv600_0.1.1_amd64.deb
+sudo apt install ./sane-sv600_0.1.2_amd64.deb
 ```
 
 Débranchez puis rebranchez le câble USB du SV600 pour appliquer la règle udev. Celle-ci accorde l’accès USB à l’utilisateur de la session locale active. Pour activer le bouton dans cette session, lancez la commande suivante une fois.
@@ -160,3 +160,13 @@ make test-geometry
 Pour appliquer le même maillage à une autre capture brute du même profil et du même plan, passez son PPM en deuxième argument. La calibration utilise les zones attendues de cette mire précise. Le décalage de la mire, la hauteur du document et un changement de profil peuvent demander une autre calibration.
 
 Le programme mesure aussi, sur la mire brute, la largeur médiane de transition de 10 % à 90 % de luminance le long de lignes verticales comparables. Sur cette capture, cette largeur est de 5,02 px à gauche, 4,63 px au centre et 5,75 px à droite. Chaque médiane porte sur 58 à 61 profils. Une transition plus courte correspond à un bord plus net. La mesure décrit cette capture et dépend notamment de la mire et du grandissement local.
+
+### Correction dans les applications SANE
+
+À partir de la version 0.1.2, le backend `sv600:usb` renvoie par défaut le quadrillage redressé de 5 311 × 3 541 pixels. Dans Numériseur de documents (Simple Scan), choisir **Fujitsu ScanSnap SV600 (sv600)**. Le maillage est généré à la compilation à partir de la mire brute fournie et intégré au backend. L’image est recadrée à l’intérieur du quadrillage de calibration. Le backend reçoit le raster brut complet avant de livrer la première ligne redressée.
+
+Pour une capture brute via SANE, désactiver l’option `geometry-correction`.
+
+```sh
+scanimage -d sv600:usb --geometry-correction=no --format=png > capture-brute.png
+```

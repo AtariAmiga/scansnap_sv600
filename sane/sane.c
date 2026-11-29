@@ -1,6 +1,8 @@
 #include "scanner/scanner.h"
 #include "usb/usb.h"
 #include "sane.h"
+#include "geometry/geometry.h"
+#include "geometry-profile.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -12,12 +14,16 @@
 typedef struct {
     int fd;
     size_t offset;
+    size_t available;
     size_t remaining;
+    int corrected;
+    int next_row;
+    uint8_t *raw;
     volatile sig_atomic_t cancelled;
     uint8_t block[SV600_BLOCK];
 } Scan;
 
-static const SANE_Device scanner = {"usb", "Fujitsu", "ScanSnap SV600", "overhead scanner"};
+static const SANE_Device scanner = {"usb", "Fujitsu", "ScanSnap SV600 (sv600)", "overhead scanner"};
 static const SANE_Device *devices[2];
 static const SANE_Option_Descriptor options[] = {
     {.name="", .title="Number of options", .desc="Number of options",
@@ -25,14 +31,45 @@ static const SANE_Option_Descriptor options[] = {
      .cap=SANE_CAP_SOFT_DETECT},
     {.name="resolution", .title="Resolution", .desc="Fixed scan resolution",
      .type=SANE_TYPE_INT, .unit=SANE_UNIT_DPI, .size=sizeof(SANE_Word),
-     .cap=SANE_CAP_SOFT_DETECT}
+     .cap=SANE_CAP_SOFT_DETECT},
+    {.name="geometry-correction", .title="Geometry correction", .desc="Correct the optical distortion using the supplied SV600 calibration",
+     .type=SANE_TYPE_BOOL, .unit=SANE_UNIT_NONE, .size=sizeof(SANE_Word),
+     .cap=SANE_CAP_SOFT_SELECT | SANE_CAP_SOFT_DETECT}
 };
+enum { OPT_COUNT, OPT_RESOLUTION, OPT_GEOMETRY };
+_Static_assert((int)SV600_WIDTH == (int)GEOMETRY_SOURCE_WIDTH &&
+               (int)SV600_HEIGHT == (int)GEOMETRY_SOURCE_HEIGHT,
+               "The calibration must match the acquisition profile.");
+_Static_assert(GEOMETRY_WIDTH * 3 <= SV600_BLOCK, "A corrected row must fit in the output buffer.");
+_Static_assert((SV600_WIDTH * SV600_HEIGHT * 3) % SV600_BLOCK == 0,
+               "Capture must consist of whole USB blocks.");
 
 static void finish(Scan *scan)
 {
     if (scan->fd >= 0)
         close(scan->fd);
     scan->fd = -1;
+    free(scan->raw);
+    scan->raw = NULL;
+}
+
+static void abort_pending(Scan *scan)
+{
+    if (scan->fd >= 0 && scan->remaining && !scan->next_row)
+        sv600_abort(scan->fd);
+}
+
+static SANE_Status read_block(Scan *scan, uint8_t *data)
+{
+    int result = sv600_read_block(scan->fd, data, &scan->cancelled);
+    if (!result && !scan->cancelled)
+        return SANE_STATUS_GOOD;
+    if (!result)
+        sv600_abort(scan->fd);
+    if (result == SV600_READ_CANCELLED)
+        scan->cancelled = 1;
+    finish(scan);
+    return scan->cancelled ? SANE_STATUS_CANCELLED : SANE_STATUS_IO_ERROR;
 }
 
 SANE_Status ENTRY(init)(SANE_Int *version, SANE_Auth_Callback authorize)
@@ -63,6 +100,7 @@ SANE_Status ENTRY(open)(SANE_String_Const name, SANE_Handle *handle)
     if (!scan)
         return SANE_STATUS_NO_MEM;
     scan->fd = -1;
+    scan->corrected = 1;
     *handle = scan;
     return SANE_STATUS_GOOD;
 }
@@ -70,8 +108,7 @@ SANE_Status ENTRY(open)(SANE_String_Const name, SANE_Handle *handle)
 void ENTRY(close)(SANE_Handle handle)
 {
     Scan *scan = handle;
-    if (scan->fd >= 0 && scan->remaining)
-        sv600_abort(scan->fd);
+    abort_pending(scan);
     finish(scan);
     free(handle);
 }
@@ -88,18 +125,37 @@ SANE_Status ENTRY(control_option)(SANE_Handle handle, SANE_Int option, SANE_Acti
 {
     if (info)
         *info = 0;
-    if (action != SANE_ACTION_GET_VALUE || !ENTRY(get_option_descriptor)(handle, option))
+    if (!ENTRY(get_option_descriptor)(handle, option))
         return SANE_STATUS_INVAL;
-    *(SANE_Word *)value = option == 0 ? (SANE_Word)(sizeof options / sizeof *options) : SV600_DPI;
+    Scan *scan = handle;
+    SANE_Word *word = value;
+    if (action == SANE_ACTION_GET_VALUE) {
+        switch (option) {
+        case OPT_COUNT: *word = sizeof options / sizeof *options; break;
+        case OPT_RESOLUTION: *word = SV600_DPI; break;
+        case OPT_GEOMETRY: *word = scan->corrected; break;
+        }
+    } else if (option == OPT_GEOMETRY && action == SANE_ACTION_SET_VALUE) {
+        if (scan->fd >= 0)
+            return SANE_STATUS_DEVICE_BUSY;
+        if (*word != SANE_TRUE && *word != SANE_FALSE)
+            return SANE_STATUS_INVAL;
+        scan->corrected = *word;
+        if (info)
+            *info = SANE_INFO_RELOAD_PARAMS;
+    } else {
+        return SANE_STATUS_INVAL;
+    }
     return SANE_STATUS_GOOD;
 }
 
 SANE_Status ENTRY(get_parameters)(SANE_Handle handle, SANE_Parameters *parameters)
 {
-    (void)handle;
+    Scan *scan = handle;
+    int width = scan->corrected ? GEOMETRY_WIDTH : SV600_WIDTH;
     *parameters = (SANE_Parameters){
-        .format = SANE_FRAME_RGB, .last_frame = SANE_TRUE, .bytes_per_line = SV600_WIDTH * 3,
-        .pixels_per_line = SV600_WIDTH, .lines = SV600_HEIGHT, .depth = 8
+        .format = SANE_FRAME_RGB, .last_frame = SANE_TRUE, .bytes_per_line = width * 3,
+        .pixels_per_line = width, .lines = scan->corrected ? GEOMETRY_HEIGHT : SV600_HEIGHT, .depth = 8
     };
     return SANE_STATUS_GOOD;
 }
@@ -109,8 +165,7 @@ SANE_Status ENTRY(start)(SANE_Handle handle)
     Scan *scan = handle;
     if (scan->fd >= 0 && !scan->cancelled)
         return SANE_STATUS_DEVICE_BUSY;
-    if (scan->fd >= 0 && scan->remaining)
-        sv600_abort(scan->fd);
+    abort_pending(scan);
     finish(scan);
     char path[SV600_PATH_SIZE];
     if (!sv600_find(path))
@@ -124,6 +179,13 @@ SANE_Status ENTRY(start)(SANE_Handle handle)
             return SANE_STATUS_DEVICE_BUSY;
         return SANE_STATUS_IO_ERROR;
     }
+    if (scan->corrected) {
+        scan->raw = malloc((size_t)SV600_WIDTH * SV600_HEIGHT * 3);
+        if (!scan->raw) {
+            finish(scan);
+            return SANE_STATUS_NO_MEM;
+        }
+    }
     int started = sv600_start(scan->fd) == 0;
     if (!started || scan->cancelled) {
         if (started)
@@ -131,8 +193,11 @@ SANE_Status ENTRY(start)(SANE_Handle handle)
         finish(scan);
         return scan->cancelled ? SANE_STATUS_CANCELLED : SANE_STATUS_IO_ERROR;
     }
-    scan->remaining = (size_t)SV600_WIDTH * SV600_HEIGHT * 3;
-    scan->offset = SV600_BLOCK;
+    SANE_Parameters parameters;
+    ENTRY(get_parameters)(handle, &parameters);
+    scan->remaining = (size_t)parameters.bytes_per_line * parameters.lines;
+    scan->offset = scan->available = 0;
+    scan->next_row = 0;
     return SANE_STATUS_GOOD;
 }
 
@@ -141,8 +206,7 @@ SANE_Status ENTRY(read)(SANE_Handle handle, SANE_Byte *data, SANE_Int capacity, 
     Scan *scan = handle;
     *length = 0;
     if (scan->cancelled) {
-        if (scan->fd >= 0 && scan->remaining)
-            sv600_abort(scan->fd);
+        abort_pending(scan);
         finish(scan);
         return SANE_STATUS_CANCELLED;
     }
@@ -154,19 +218,27 @@ SANE_Status ENTRY(read)(SANE_Handle handle, SANE_Byte *data, SANE_Int capacity, 
     }
     if (capacity <= 0)
         return capacity == 0 ? SANE_STATUS_GOOD : SANE_STATUS_INVAL;
-    if (scan->offset == SV600_BLOCK) {
-        int result = sv600_read_block(scan->fd, scan->block, &scan->cancelled);
-        if (result || scan->cancelled) {
-            if (!result)
-                sv600_abort(scan->fd);
-            if (result == SV600_READ_CANCELLED)
-                scan->cancelled = 1;
-            finish(scan);
-            return scan->cancelled ? SANE_STATUS_CANCELLED : SANE_STATUS_IO_ERROR;
+    if (scan->offset == scan->available) {
+        if (scan->corrected) {
+            if (!scan->next_row) {
+                const size_t bytes = (size_t)SV600_WIDTH * SV600_HEIGHT * 3;
+                for (size_t pos = 0; pos < bytes; pos += SV600_BLOCK) {
+                    SANE_Status result = read_block(scan, scan->raw + pos);
+                    if (result != SANE_STATUS_GOOD)
+                        return result;
+                }
+            }
+            geometry_render_row(&sv600_calibration, scan->raw, scan->next_row++, scan->block);
+            scan->available = GEOMETRY_WIDTH * 3;
+        } else {
+            SANE_Status result = read_block(scan, scan->block);
+            if (result != SANE_STATUS_GOOD)
+                return result;
+            scan->available = SV600_BLOCK;
         }
         scan->offset = 0;
     }
-    size_t count = SV600_BLOCK - scan->offset;
+    size_t count = scan->available - scan->offset;
     if (count > (size_t)capacity)
         count = capacity;
     memcpy(data, scan->block + scan->offset, count);

@@ -23,6 +23,8 @@ typedef struct {
 int geometry_calibrate(Geometry *map, const uint8_t *rgb);
 /* x and y are pixel coordinates within the corrected image. */
 void geometry_source_point(const Geometry *map, double x, double y, double *sx, double *sy);
+void geometry_render_row(const Geometry *map, const uint8_t *rgb, int y,
+                         uint8_t row[GEOMETRY_WIDTH * 3]);
 int geometry_render(const Geometry *map, const uint8_t *rgb, FILE *output);
 int geometry_sharpness(const Geometry *map, const uint8_t *rgb, unsigned column,
                        double *median, unsigned *samples);
