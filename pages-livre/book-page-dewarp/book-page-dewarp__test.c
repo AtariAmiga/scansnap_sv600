@@ -59,7 +59,7 @@ static void synthetic_spread(void)
 
     // 2. Redresser ensemble les deux côtés et vérifier le trait à la coupe.
     BookSpread spread;
-    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread, 0, NULL, NULL) == 1);
+    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread, 0, NULL, NULL, NULL) == 1);
     assert(spread.width < WIDTH && spread.height < HEIGHT);
     assert(spread.spine > WIDTH / 3 && spread.spine < WIDTH * 2 / 3);
     unsigned seam_row = line_row(&spread, spread.spine);
@@ -71,13 +71,13 @@ static void synthetic_spread(void)
     // 3. Vérifier que les quatre arcs ne changent jamais de sens de courbure.
     unsigned seen[2] = {0};
     assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread,
-                              BOOK_ARC_LEFT | BOOK_ARC_RIGHT, check_arc_curvature, seen) == 1);
+                              BOOK_ARC_LEFT | BOOK_ARC_RIGHT, check_arc_curvature, NULL, seen) == 1);
     assert(seen[0] == 2 && seen[1] == 2);
     free(spread.pixels);
 
     // 4. Ignorer une image uniforme dépourvue de contours exploitables.
     memset(source, 230, bytes);
-    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread, 0, NULL, NULL) == 0);
+    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread, 0, NULL, NULL, NULL) == 0);
     free(source);
 }
 
@@ -118,7 +118,7 @@ static void nested_spread(void)
     // 2. Vérifier que les deux coupes suivent les feuilles du dessus.
     BookSpread spread;
     double outer[4] = {0};
-    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread, 0, record_outer_edges, outer) == 1);
+    assert(book_spread_dewarp(source, WIDTH, HEIGHT, bounds, &spread, 0, record_outer_edges, NULL, outer) == 1);
     assert(outer[0] >= 40 && outer[0] <= 47);
     assert(outer[1] >= WIDTH - 48 && outer[1] <= WIDTH - 41);
     assert(outer[2] >= 258 && outer[2] <= 266);

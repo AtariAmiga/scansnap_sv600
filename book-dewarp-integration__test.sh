@@ -35,7 +35,14 @@ cmp "$work/rect-left.ppm" "$work/arc-left.ppm"
 
 # 6. Exporter un cadre sans rééchantillonnage et vérifier son alignement avec le SVG.
 "$build/sv600-split-book" --dewarp --arcs droite --recadrage 118 "$work/frame.ppm" \
-    --contours "$work/frame.svg" "$work/calibrated.ppm" "$work/frame-left.ppm" "$work/frame-right.ppm"
+    --contours "$work/frame.svg" --points "$work/calibrated.ppm" "$work/frame-left.ppm" "$work/frame-right.ppm"
+for page in gauche droite; do
+    for bord in haut bas lateral; do
+        grep -q "class=\"retenu\" data-page=\"$page\" data-bord=\"$bord\"" "$work/frame.svg"
+    done
+done
+test "$(grep -c 'class="ecarte"' "$work/frame.svg")" -gt 0
+test "$(grep -c 'class="ancrage"' "$work/frame.svg")" -eq 8
 set -- $(sed -n '1s/.*viewBox="\([0-9 ]*\)".*/\1/p' "$work/frame.svg")
 test "$#" -eq 4
 x=$1 y=$2 width=$3 height=$4

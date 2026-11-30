@@ -157,11 +157,27 @@ static void sample_rgb(const uint8_t *source, unsigned width, unsigned height,
     }
 }
 
-static int fit_outer_edge(PageCurves *curves, const int edge[COLUMNS], int start, int end)
+typedef struct {
+    BookPoint point;
+    void *context;
+    BookPage bounds;
+    unsigned side;
+} Observations;
+
+static void emit_point(Observations observations, BookEdge edge, double x, double y, int retained)
+{
+    if (observations.point)
+        observations.point(observations.context, observations.side, edge,
+                           observations.bounds.left + x, observations.bounds.top + y, retained);
+}
+
+static int fit_outer_edge(PageCurves *curves, const int edge[COLUMNS], int start, int end,
+                          int used[COLUMNS])
 {
     for (int pass = 0; pass < 2; ++pass) {
         double sx = 0, sy = 0, syy = 0, sxy = 0;
         unsigned points = 0;
+        int included[COLUMNS] = {0};
         for (int i = start; i <= end; ++i) {
             double x = edge[i];
             double y = ruled_y(curves->upper, curves->lower, x, (double)i / (COLUMNS - 1));
@@ -172,10 +188,13 @@ static int fit_outer_edge(PageCurves *curves, const int edge[COLUMNS], int start
             syy += y * y;
             sxy += x * y;
             ++points;
+            included[i] = 1;
         }
         double variance = points * syy - sy * sy;
         if (points < 2 || variance <= 0)
             return pass != 0;
+        for (int i = start; i <= end; ++i)
+            used[i] = included[i];
         curves->slope = (points * sxy - sx * sy) / variance;
         curves->intercept = (sx - curves->slope * sy) / points;
     }
@@ -201,7 +220,8 @@ static int edge_shadow(PageView view, int x, unsigned y, int flank, int threshol
     return contrast > 0 ? contrast : 0;
 }
 
-static double find_inner_edge(PageView view, PageCurves *curves, int right, int threshold)
+static double find_inner_edge(PageView view, PageCurves *curves, int right, int threshold,
+                              Observations observations)
 {
     double sx = (view.width - 1.0) / (COLUMNS - 1);
     int direction = right ? -1 : 1;
@@ -209,6 +229,7 @@ static double find_inner_edge(PageView view, PageCurves *curves, int right, int 
     int flank = (int)fmax(3, sx * 0.9);
     double rows[EDGE_ROWS];
     int shadows[EDGE_ROWS][EDGE_DEPTH];
+    int shadow_x[EDGE_ROWS][EDGE_DEPTH];
     double outer = fmin(COLUMNS - 1, fmax(0, curves->intercept));
     for (int i = 0; i < EDGE_ROWS; ++i) {
         double v = (0.07 + 0.86 * i / (EDGE_ROWS - 1));
@@ -218,13 +239,17 @@ static double find_inner_edge(PageView view, PageCurves *curves, int right, int 
         for (int j = 0; j < EDGE_DEPTH; ++j) {
             int center = lround(edge + direction * step * j);
             int peak = 0;
+            int position = center;
             int radius = (int)fmax(1, step / 2);
             for (int x = center - radius; x <= center + radius; ++x) {
                 int contrast = edge_shadow(view, x, y, flank, threshold);
-                if (contrast > peak)
+                if (contrast > peak) {
                     peak = contrast;
+                    position = x;
+                }
             }
             shadows[i][j] = peak;
+            shadow_x[i][j] = position;
         }
     }
 
@@ -264,6 +289,7 @@ static double find_inner_edge(PageView view, PageCurves *curves, int right, int 
 
     /* Refit the detected peaks rather than keeping the coarse search grid. */
     double sum_x = 0, sum_y = 0, sum_yy = 0, sum_xy = 0;
+    int peaks[EDGE_ROWS];
     unsigned points = 0;
     for (int i = 0; i < EDGE_ROWS; ++i) {
         int j = (best_top * (EDGE_ROWS - 1 - i) + best_bottom * i +
@@ -276,6 +302,7 @@ static double find_inner_edge(PageView view, PageCurves *curves, int right, int 
                 peak = j + d;
             }
         }
+        peaks[i] = score >= 8 ? peak : -1;
         if (score < 8)
             continue;
         double y = rows[i], x = direction * peak / 2.0;
@@ -288,13 +315,31 @@ static double find_inner_edge(PageView view, PageCurves *curves, int right, int 
     double variance = points * sum_yy - sum_y * sum_y;
     if (points < 2 || variance <= 0)
         return 0;
+    if (observations.point) {
+        for (int i = 0; i < EDGE_ROWS; ++i) {
+            double y = lround(rows[i]);
+            if (peaks[i] >= 0)
+                emit_point(observations, BOOK_EDGE_OUTER, shadow_x[i][peaks[i]], y, 1);
+            int other = -1, strength = 0;
+            for (int j = 0; j < EDGE_DEPTH; ++j) {
+                if ((peaks[i] < 0 || abs(j - peaks[i]) > 2) &&
+                    shadows[i][j] >= 8 && shadows[i][j] > strength) {
+                    other = j;
+                    strength = shadows[i][j];
+                }
+            }
+            if (other >= 0)
+                emit_point(observations, BOOK_EDGE_OUTER, shadow_x[i][other], y, 0);
+        }
+    }
     double slope = (points * sum_xy - sum_x * sum_y) / variance;
     const double trim = 0.85;
     curves->intercept += (sum_x - slope * sum_y) / points + direction * trim;
     curves->slope += slope;
     return best_depth * step + trim * sx;
 }
-static int find_curves(PageView view, PageCurves *curves, int outer_is_right)
+static int find_curves(PageView view, PageCurves *curves, int outer_is_right,
+                       int use_arc, Observations observations)
 {
     unsigned width = view.width, height = view.height;
     if (width < COLUMNS || height < ROWS)
@@ -327,6 +372,17 @@ static int find_curves(PageView view, PageCurves *curves, int outer_is_right)
     if (last - first < COLUMNS / 3)
         return 0;
 
+    if (observations.point && !use_arc) {
+        for (int i = 0; i < COLUMNS; ++i) {
+            unsigned x = i * (width - 1) / (COLUMNS - 1);
+            int retained = i >= first && i <= last;
+            if (top[i] >= 0)
+                emit_point(observations, BOOK_EDGE_TOP, x, top[i] * (height - 1) / (ROWS - 1), retained);
+            if (bottom[i] >= 0)
+                emit_point(observations, BOOK_EDGE_BOTTOM, x, bottom[i] * (height - 1) / (ROWS - 1), retained);
+        }
+    }
+
     double *upper = curves->upper, *lower = curves->lower;
     double sy = (height - 1.0) / (ROWS - 1);
     double sx = (width - 1.0) / (COLUMNS - 1);
@@ -341,13 +397,15 @@ static int find_curves(PageView view, PageCurves *curves, int outer_is_right)
     /* Trace the lateral edges across curves lying inside the page. Keep their
      * nearest reliable position at the top and bottom where corners can curl. */
     enum { BORDER_SKIP = 10 };
-    int left[COLUMNS], right[COLUMNS];
+    int left[COLUMNS], right[COLUMNS], detected[COLUMNS], eligible[COLUMNS];
     int middle = (first + last) / 2;
     for (int i = BORDER_SKIP; i < COLUMNS - BORDER_SKIP; ++i) {
         double v = (double)i / (COLUMNS - 1);
         left[i] = side(view, threshold, upper, lower, v, middle, -1);
         right[i] = side(view, threshold, upper, lower, v, middle, 1);
-        if (right[i] - left[i] < (last - first) * 3 / 4) {
+        detected[i] = outer_is_right ? right[i] : left[i];
+        eligible[i] = right[i] - left[i] >= (last - first) * 3 / 4;
+        if (!eligible[i]) {
             left[i] = -1;
             right[i] = -1;
         }
@@ -374,10 +432,19 @@ static int find_curves(PageView view, PageCurves *curves, int outer_is_right)
     for (int i = 0; i < COLUMNS; ++i) {
         total_width += smoothed(right, i, start, end) - smoothed(left, i, start, end);
     }
-    if (!fit_outer_edge(curves, outer_is_right ? right : left, start, end))
+    int used[COLUMNS] = {0};
+    if (!fit_outer_edge(curves, outer_is_right ? right : left, start, end, used))
         return 0;
-    double inset = find_inner_edge(view, curves, outer_is_right, threshold);
+    double inset = find_inner_edge(view, curves, outer_is_right, threshold, observations);
     curves->nested = inset > 0;
+    if (observations.point) {
+        for (int i = BORDER_SKIP; i < COLUMNS - BORDER_SKIP; ++i) {
+            double x = detected[i];
+            double y = ruled_y(upper, lower, x, (double)i / (COLUMNS - 1));
+            emit_point(observations, BOOK_EDGE_OUTER, floor(x * sx), lround(y),
+                       !curves->nested && used[i] && eligible[i]);
+        }
+    }
     curves->width = 1 + lround(total_width * sx / COLUMNS - inset);
     curves->height = 1 + lround(total_height / (last - first + 1));
     return 1;
@@ -679,8 +746,184 @@ static double arc_shape(double t, double reach, double order)
     return (1 - pow(remaining, order)) - t;
 }
 
+typedef struct {
+    int y;
+    double strength;
+} ArcEdge;
+
+/* Look for the dark line or the light transition into the same leaf.
+ * Keep the search close to its previously detected contour. */
+static ArcEdge arc_edge(PageView view, int x, double estimate, int bottom, ArcEdge *other)
+{
+    int direction = bottom ? -1 : 1;
+    int radius = (int)fmax(5, view.height / 85.0);
+    int depth = (int)fmax(2, view.height / 540.0);
+    if (x < 1 || x >= (int)view.width - 1)
+        return (ArcEdge){0};
+    int first = (int)fmax(5 * depth, ceil(estimate - radius));
+    int last = (int)fmin(view.height - 1 - 5 * depth, floor(estimate + radius));
+    ArcEdge peak = {0}, adjacent = {0};
+    for (int y = bottom ? last : first; y >= first && y <= last; y += direction) {
+        int inside = 0, outside = 0, center = 0;
+        for (int offset = -1; offset <= 1; ++offset) {
+            inside += row_light(view, x + offset, y + direction * depth);
+            outside += row_light(view, x + offset, y - direction * depth);
+            center += row_light(view, x + offset, y);
+        }
+        if (inside < 3 * 115)
+            continue;
+        /* On a stack, several dark lines precede the topmost sheet.
+         * Its paper stays light beyond the transition. */
+        int paper = 255;
+        for (int distance = 2; distance <= 5; ++distance) {
+            int sample = row_light(view, x, y + direction * distance * depth);
+            if (sample < paper)
+                paper = sample;
+        }
+        if (paper < 115 || paper < inside / 3 - 38)
+            continue;
+        double transition = (inside - outside) / 3.0;
+        double shadow = (fmin(inside, outside) - center) / 3.0;
+        double score = fmax(transition - fmax(0, center - outside) / 6.0, 1.4 * shadow) -
+                       0.75 * fabs(y - estimate);
+        if (score > peak.strength)
+            peak = (ArcEdge){y, score};
+        /* Favor the last credible transition into the page when multiple
+         * sheets give parallel marks inside the search band. */
+        if (score >= 25 && (!adjacent.strength ||
+            direction * (y - adjacent.y) > depth || score > adjacent.strength))
+            adjacent = (ArcEdge){y, score};
+    }
+    if (direction * (adjacent.y - peak.y) > depth &&
+        adjacent.strength >= 0.42 * peak.strength) {
+        *other = peak;
+        return adjacent;
+    }
+    if (abs(adjacent.y - peak.y) > depth)
+        *other = adjacent;
+    return peak;
+}
+
+
+typedef struct {
+    double chord;
+    ArcEdge candidates[2];
+    int usable[2];
+} ArcSample;
+
+static int nearest_edge(const ArcSample *sample, double y, double tolerance)
+{
+    int best = -1;
+    for (int j = 0; j < 2; ++j) {
+        double distance = fabs(sample->candidates[j].y - y);
+        if (sample->usable[j] && distance <= tolerance) {
+            tolerance = distance;
+            best = j;
+        }
+    }
+    return best;
+}
+
+static int arc_neighbor(const ArcSample *sample, int y, double tolerance)
+{
+    for (unsigned j = 0; j < 2; ++j)
+        if (sample->candidates[j].strength >= 14 &&
+            abs(sample->candidates[j].y - y) <= tolerance)
+            return 1;
+    return 0;
+}
+
+static double consensus_score(const ArcSample samples[COLUMNS], const double shape[COLUMNS],
+                              double amplitude, double tolerance)
+{
+    enum { BANDS = 8 };
+    double support[BANDS] = {0};
+    for (unsigned i = 1; i + 1 < COLUMNS; ++i) {
+        double y = samples[i].chord + shape[i] * amplitude;
+        int choice = nearest_edge(&samples[i], y, tolerance);
+        if (choice >= 0) {
+            double residual = (samples[i].candidates[choice].y - y) / tolerance;
+            support[i * BANDS / COLUMNS] += 1 - 0.5 * residual * residual;
+        }
+    }
+    double score = 0;
+    unsigned covered = 0;
+    for (unsigned band = 0; band < BANDS; ++band) {
+        covered += support[band] >= 2.5;
+        score += sqrt(support[band]);
+    }
+    return covered >= BANDS / 2 ? score : 0;
+}
+
+static int compare_residuals(const void *a, const void *b)
+{
+    double left = *(const double *)a, right = *(const double *)b;
+    return (left > right) - (left < right);
+}
+
+/* Find a single arc supported across the page, then fit it again using
+ * only observations near that consensus. */
+static void robust_arc(const ArcSample samples[COLUMNS], double tolerance, SingleArc *arc,
+                       int selected[COLUMNS])
+{
+    double best = 0;
+    SingleArc match = *arc;
+    const double orders[] = {1.25, 1.5, 2, 3, 4, 6};
+    for (unsigned k = 5; k <= 17; ++k) {
+        double reach = k / 20.0;
+        for (unsigned order = 0; order < sizeof orders / sizeof orders[0]; ++order) {
+            double shape[COLUMNS];
+            for (unsigned i = 0; i < COLUMNS; ++i)
+                shape[i] = arc_shape((double)i / (COLUMNS - 1), reach, orders[order]);
+            for (unsigned i = 10; i < COLUMNS - 10; i += 4) {
+                for (unsigned j = 0; j < 2; ++j) {
+                    if (!samples[i].usable[j])
+                        continue;
+                    double amplitude = (samples[i].candidates[j].y - samples[i].chord) / shape[i];
+                    double score = consensus_score(samples, shape, amplitude, tolerance);
+                    if (score > best) {
+                        best = score;
+                        match.amplitude = amplitude;
+                        match.reach = reach;
+                        match.order = orders[order];
+                    }
+                }
+            }
+        }
+    }
+    if (best == 0)
+        return;
+
+    double shape[COLUMNS], distances[COLUMNS];
+    unsigned count = 0;
+    for (unsigned i = 1; i + 1 < COLUMNS; ++i) {
+        shape[i] = arc_shape((double)i / (COLUMNS - 1), match.reach, match.order);
+        double y = samples[i].chord + match.amplitude * shape[i];
+        int choice = nearest_edge(&samples[i], y, tolerance);
+        if (choice >= 0)
+            distances[count++] = fabs(samples[i].candidates[choice].y - y);
+    }
+    qsort(distances, count, sizeof *distances, compare_residuals);
+    double limit = fmin(tolerance, fmax(0.55 * tolerance, 3 * distances[count / 2]));
+    double sy = 0, ss = 0;
+    for (unsigned i = 1; i + 1 < COLUMNS; ++i) {
+        double y = samples[i].chord + match.amplitude * shape[i];
+        int choice = nearest_edge(&samples[i], y, limit);
+        selected[i] = choice;
+        if (choice < 0)
+            continue;
+        ArcEdge edge = samples[i].candidates[choice];
+        double weight = fmin(4, edge.strength / 18);
+        sy += weight * shape[i] * (edge.y - samples[i].chord);
+        ss += weight * shape[i] * shape[i];
+    }
+    if (ss > 0)
+        match.amplitude = sy / ss;
+    *arc = match;
+}
 static SingleArc fit_single_arc(const PageCurves *curves, const PageAnchors *anchors,
-                                BookPage bounds, double spine_x, double v)
+                                PageView view,
+                                BookPage bounds, double spine_x, double v, Observations observations)
 {
     double unit = (bounds.right - bounds.left - 1.0) / (COLUMNS - 1);
     double inner = spine_x - bounds.left;
@@ -690,12 +933,39 @@ static SingleArc fit_single_arc(const PageCurves *curves, const PageAnchors *anc
     double outer_y = anchored_y(curves, anchors, outer, v, 0, outer_x, inner, unit);
     SingleArc arc = {outer_y, inner_y, 0, 1, 2};
     double best = HUGE_VAL;
-    double observed[COLUMNS];
+    double observed[COLUMNS], weights[COLUMNS];
+    ArcSample samples[COLUMNS] = {0};
+    int selected[COLUMNS];
     for (unsigned i = 0; i < COLUMNS; ++i) {
         double t = (double)i / (COLUMNS - 1);
         double x = inner + (outer_x - inner) * t;
-        observed[i] = anchored_y(curves, anchors, x / unit, v, 1 - t, outer_x, inner, unit)
-                    - inner_y - t * (outer_y - inner_y);
+        double y = anchored_y(curves, anchors, x / unit, v, 1 - t, outer_x, inner, unit);
+        samples[i].candidates[0] = arc_edge(view, lround(x), y, v != 0, &samples[i].candidates[1]);
+        samples[i].chord = inner_y + t * (outer_y - inner_y);
+        observed[i] = y - samples[i].chord;
+        weights[i] = 1;
+        selected[i] = -1;
+    }
+    for (unsigned i = 1; i + 1 < COLUMNS; ++i) {
+        ArcEdge left = samples[i - 1].candidates[0];
+        ArcEdge edge = samples[i].candidates[0], right = samples[i + 1].candidates[0];
+        /* Isolated strokes should not pull the fit away from the contour. */
+        int accepted = left.strength >= 14 && edge.strength >= 14 && right.strength >= 14 &&
+                       fabs(edge.y - (left.y + right.y) / 2.0) <= fmax(3, view.height / 320.0);
+        for (unsigned j = 0; j < 2; ++j) {
+            ArcEdge candidate = samples[i].candidates[j];
+            double step = fmax(4, view.height / 200.0);
+            samples[i].usable[j] = candidate.strength >= 14 &&
+                arc_neighbor(&samples[i - 1], candidate.y, step) &&
+                arc_neighbor(&samples[i + 1], candidate.y, step);
+        }
+        if (!accepted)
+            continue;
+        double confidence = fmin(4, fmin(left.strength, fmin(edge.strength, right.strength)) / 18);
+        double residual = edge.y - samples[i].chord;
+        observed[i] = (observed[i] + confidence * residual) / (1 + confidence);
+        weights[i] += confidence;
+        selected[i] = 0;
     }
     for (unsigned k = 5; k <= 17; ++k) {
         double reach = k / 20.0;
@@ -705,20 +975,33 @@ static SingleArc fit_single_arc(const PageCurves *curves, const PageAnchors *anc
             for (unsigned i = 1; i < COLUMNS - 1; ++i) {
                 double t = (double)i / (COLUMNS - 1);
                 double s = arc_shape(t, reach, orders[o]);
-                sy += s * observed[i];
-                ss += s * s;
+                sy += weights[i] * s * observed[i];
+                ss += weights[i] * s * s;
             }
             double amplitude = sy / ss;
             for (unsigned i = 1; i < COLUMNS - 1; ++i) {
                 double t = (double)i / (COLUMNS - 1);
                 double residual = observed[i] - amplitude * arc_shape(t, reach, orders[o]);
-                error += residual * residual;
+                error += weights[i] * residual * residual;
             }
             if (error < best) {
                 best = error;
                 arc.amplitude = amplitude;
                 arc.reach = reach;
                 arc.order = orders[o];
+            }
+        }
+    }
+    robust_arc(samples, fmax(4, view.height / 330.0), &arc, selected);
+    if (observations.point) {
+        BookEdge border = v == 0 ? BOOK_EDGE_TOP : BOOK_EDGE_BOTTOM;
+        for (unsigned i = 1; i + 1 < COLUMNS; ++i) {
+            double t = (double)i / (COLUMNS - 1);
+            int x = lround(inner + (outer_x - inner) * t);
+            for (int j = 0; j < 2; ++j) {
+                ArcEdge edge = samples[i].candidates[j];
+                if (edge.strength >= 14)
+                    emit_point(observations, border, x, edge.y, j == selected[i]);
             }
         }
     }
@@ -771,7 +1054,7 @@ static void render_half(const uint8_t *source, unsigned width, unsigned height,
 
 int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
                        const BookPage bounds[2], BookSpread *spread, unsigned arc_sides,
-                       BookTrace trace, void *context)
+                       BookTrace trace, BookPoint point, void *context)
 {
     if (!source || !bounds || !spread || width > 20000 || height > 20000 ||
         bounds[0].right != bounds[1].left)
@@ -788,7 +1071,9 @@ int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
             source + 3 * ((size_t)page.top * width + page.left),
             page.right - page.left, page.bottom - page.top, width
         };
-        if (!find_curves(views[i], &curves[i], i == 1))
+        int use_arc = (arc_sides & (BOOK_ARC_LEFT << i)) != 0;
+        if (!find_curves(views[i], &curves[i], i == 1, use_arc,
+                         (Observations){point, context, page, i}))
             return 0;
     }
 
@@ -822,8 +1107,11 @@ int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
     const SingleArc *selected[2] = {NULL, NULL};
     for (unsigned side = 0; side < 2; ++side) {
         if (arc_sides & (BOOK_ARC_LEFT << side)) {
-            arcs[side][0] = fit_single_arc(&curves[side], &anchors[side], bounds[side], seam - 0.5 + offset, 0);
-            arcs[side][1] = fit_single_arc(&curves[side], &anchors[side], bounds[side], seam - 0.5, 1);
+            Observations observations = {point, context, bounds[side], side};
+            arcs[side][0] = fit_single_arc(&curves[side], &anchors[side], views[side], bounds[side],
+                                           seam - 0.5 + offset, 0, observations);
+            arcs[side][1] = fit_single_arc(&curves[side], &anchors[side], views[side], bounds[side],
+                                           seam - 0.5, 1, observations);
             selected[side] = arcs[side];
         }
     }

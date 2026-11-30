@@ -79,9 +79,23 @@ static BookPage spread_frame(const BookPage pages[2], unsigned width, unsigned h
 
 typedef struct {
     FILE *file;
+    int show_points;
     double outer[2][2][2];
     double inner[2][2][2];
 } ContourPlot;
+
+static void trace_point(void *context, unsigned side, BookEdge edge,
+                        double x, double y, int retained)
+{
+    ContourPlot *plot = context;
+    const char *edges[] = {"haut", "bas", "lateral"};
+    fprintf(plot->file, "<circle class=\"%s\" data-page=\"%s\" data-bord=\"%s\" "
+            "cx=\"%.2f\" cy=\"%.2f\" r=\"%u\" "
+            "fill=\"%s\" fill-opacity=\"%s\" stroke=\"#142226\" stroke-width=\"1.3\"/>\n",
+            retained ? "retenu" : "ecarte", side ? "droite" : "gauche", edges[edge],
+            x, y, retained ? 6u : 4u,
+            retained ? "#25efdb" : "#a9adb1", retained ? "0.90" : "0.62");
+}
 
 static void trace_curve(void *context, unsigned side, unsigned level,
                         const double *x, const double *y, unsigned count)
@@ -119,13 +133,26 @@ static int finish_plot(ContourPlot *plot)
             "stroke-dasharray=\"56 34\" d=\"M %.2f %.2f L %.2f %.2f\"/>\n",
             plot->inner[0][0][0], (plot->inner[0][0][1] + plot->inner[1][0][1]) / 2,
             plot->inner[0][1][0], (plot->inner[0][1][1] + plot->inner[1][1][1]) / 2);
+    if (plot->show_points) {
+        for (unsigned side = 0; side < 2; ++side) {
+            for (unsigned end = 0; end < 2; ++end) {
+                const double *outer = plot->outer[side][end], *inner = plot->inner[side][end];
+                fprintf(plot->file, "<rect class=\"ancrage\" x=\"%.2f\" y=\"%.2f\" "
+                        "width=\"14\" height=\"14\" fill=\"none\" stroke=\"#fff9df\" stroke-width=\"3\"/>\n",
+                        outer[0] - 7, outer[1] - 7);
+                fprintf(plot->file, "<rect class=\"ancrage\" x=\"%.2f\" y=\"%.2f\" "
+                        "width=\"14\" height=\"14\" fill=\"none\" stroke=\"#fff9df\" stroke-width=\"3\"/>\n",
+                        inner[0] - 7, inner[1] - 7);
+            }
+        }
+    }
     int failed = fputs("</svg>\n", plot->file) == EOF || ferror(plot->file);
     return fclose(plot->file) == EOF || failed;
 }
 int main(int argc, char **argv)
 {
     const char *program = argv[0];
-    int dewarp = 0;
+    int dewarp = 0, show_points = 0;
     unsigned arc_sides = 0;
     const char *contour_path = NULL;
     const char *crop_path = NULL;
@@ -133,6 +160,8 @@ int main(int argc, char **argv)
     while (argc > 4) {
         if (!strcmp(argv[1], "--dewarp"))
             dewarp = 1;
+        else if (!strcmp(argv[1], "--points"))
+            show_points = 1;
         else if (!strcmp(argv[1], "--no-rgb")) {
             /* Compatible with older commands for already calibrated inputs. */
         }
@@ -163,11 +192,11 @@ int main(int argc, char **argv)
         --argc;
         ++argv;
     }
-    if (argc != 4 || !strcmp(argv[2], argv[3]) || (arc_sides && !dewarp) ||
+    if (argc != 4 || !strcmp(argv[2], argv[3]) || (arc_sides && !dewarp) || (show_points && !contour_path) ||
         (contour_path && (!dewarp || !strcmp(contour_path, argv[2]) || !strcmp(contour_path, argv[3]))) ||
         (crop_path && (!strcmp(crop_path, argv[2]) || !strcmp(crop_path, argv[3]) ||
                        (contour_path && !strcmp(crop_path, contour_path))))) {
-        fprintf(stderr, "Usage : %s [--dewarp] [--arcs gauche|droite|deux] [--contours TRACE.svg]\n"
+        fprintf(stderr, "Usage : %s [--dewarp] [--arcs gauche|droite|deux] [--contours TRACE.svg] [--points]\n"
                         "        [--recadrage MARGE_PX CADRE.ppm] DOUBLE-PAGE.ppm GAUCHE.ppm DROITE.ppm\n", program);
         return 2;
     }
@@ -198,7 +227,7 @@ int main(int argc, char **argv)
     unsigned source_spine = pages[1].left, source_width = width;
     if (dewarp) {
         BookSpread spread;
-        ContourPlot plot = {0};
+        ContourPlot plot = {.show_points = show_points};
         if (contour_path) {
             plot.file = fopen(contour_path, "wx");
             if (!plot.file) {
@@ -213,7 +242,7 @@ int main(int argc, char **argv)
                     frame_width, frame_height, frame.left, frame.top, frame_width, frame_height);
         }
         int result = book_spread_dewarp(rgb, width, height, pages, &spread, arc_sides,
-                                        plot.file ? trace_curve : NULL, &plot);
+                                        plot.file ? trace_curve : NULL, show_points ? trace_point : NULL, &plot);
         if (plot.file) {
             if (result <= 0) {
                 fclose(plot.file);
