@@ -655,19 +655,88 @@ static double anchored_y(const PageCurves *curves, const PageAnchors *anchors,
     }
     return (1 - v) * y[0] + v * y[1];
 }
+static double outer_column(const PageCurves *curves, const PageAnchors *anchors,
+                            double unit, double spine_x, double v)
+{
+    /* Intersect the lateral line x(y) with this height of the page. */
+    double outer = curves->intercept +
+                   curves->slope * ruled_y(curves->upper, curves->lower, COLUMNS / 2, v);
+    for (unsigned i = 0; i < 12; ++i)
+        outer = curves->intercept + curves->slope *
+                anchored_y(curves, anchors, outer, v, 0, outer * unit, spine_x, unit);
+    return outer;
+}
+
+typedef struct {
+    double side_y, spine_y, amplitude, reach, order;
+} SingleArc;
+
+/* Curvature has one sign until reach, then the arc stays straight.
+ * Subtracting the chord makes the shape zero at both anchors. */
+static double arc_shape(double t, double reach, double order)
+{
+    double remaining = fmax(0, 1 - t / reach);
+    return (1 - pow(remaining, order)) - t;
+}
+
+static SingleArc fit_single_arc(const PageCurves *curves, const PageAnchors *anchors,
+                                BookPage bounds, double spine_x, double v)
+{
+    double unit = (bounds.right - bounds.left - 1.0) / (COLUMNS - 1);
+    double inner = spine_x - bounds.left;
+    double outer = outer_column(curves, anchors, unit, inner, v);
+    double outer_x = outer * unit;
+    double inner_y = anchored_y(curves, anchors, inner / unit, v, 1, outer_x, inner, unit);
+    double outer_y = anchored_y(curves, anchors, outer, v, 0, outer_x, inner, unit);
+    SingleArc arc = {outer_y, inner_y, 0, 1, 2};
+    double best = HUGE_VAL;
+    double observed[COLUMNS];
+    for (unsigned i = 0; i < COLUMNS; ++i) {
+        double t = (double)i / (COLUMNS - 1);
+        double x = inner + (outer_x - inner) * t;
+        observed[i] = anchored_y(curves, anchors, x / unit, v, 1 - t, outer_x, inner, unit)
+                    - inner_y - t * (outer_y - inner_y);
+    }
+    for (unsigned k = 5; k <= 17; ++k) {
+        double reach = k / 20.0;
+        const double orders[] = {1.25, 1.5, 2, 3, 4, 6};
+        for (unsigned o = 0; o < sizeof orders / sizeof orders[0]; ++o) {
+            double sy = 0, ss = 0, error = 0;
+            for (unsigned i = 1; i < COLUMNS - 1; ++i) {
+                double t = (double)i / (COLUMNS - 1);
+                double s = arc_shape(t, reach, orders[o]);
+                sy += s * observed[i];
+                ss += s * s;
+            }
+            double amplitude = sy / ss;
+            for (unsigned i = 1; i < COLUMNS - 1; ++i) {
+                double t = (double)i / (COLUMNS - 1);
+                double residual = observed[i] - amplitude * arc_shape(t, reach, orders[o]);
+                error += residual * residual;
+            }
+            if (error < best) {
+                best = error;
+                arc.amplitude = amplitude;
+                arc.reach = reach;
+                arc.order = orders[o];
+            }
+        }
+    }
+    return arc;
+}
+
+static double single_arc_y(const SingleArc *arc, double t)
+{
+    return arc->spine_y + t * (arc->side_y - arc->spine_y) +
+           arc->amplitude * arc_shape(t, arc->reach, arc->order);
+}
 static void render_half(const uint8_t *source, unsigned width, unsigned height,
                         const PageCurves *curves, const PageAnchors *anchors, BookPage bounds, int right,
-                        double v, double spine_x,
+                        double v, double spine_x, const SingleArc *arcs,
                         uint8_t *row, unsigned columns, BookTrace trace, void *context, unsigned level)
 {
     double sx = (bounds.right - bounds.left - 1.0) / (COLUMNS - 1);
-    /* Intersect x(y) with the interpolated top/bottom curve. Outside
-     * the sampled contour, the spline uses its nearest endpoint. */
-    double outer = curves->intercept + curves->slope *
-                   ruled_y(curves->upper, curves->lower, COLUMNS / 2, v);
-    for (unsigned i = 0; i < 12; ++i)
-        outer = curves->intercept + curves->slope *
-                anchored_y(curves, anchors, outer, v, 0, outer * sx, spine_x - bounds.left, sx);
+    double outer = outer_column(curves, anchors, sx, spine_x - bounds.left, v);
     double outer_x = bounds.left + outer * sx;
     double xs[COLUMNS], ys[COLUMNS], arc[COLUMNS];
     arc[0] = 0;
@@ -678,8 +747,11 @@ static void render_half(const uint8_t *source, unsigned width, unsigned height,
         double u = (xs[i] - bounds.left) / sx;
         /* Each side keeps its source height at the cut. The gutter only
          * shares an x coordinate between the two curves. */
-        ys[i] = bounds.top + anchored_y(curves, anchors, u, v, inner_weight,
-                                         outer * sx, spine_x - bounds.left, sx);
+        double y = arcs ? (1 - v) * single_arc_y(&arcs[0], 1 - inner_weight) +
+                            v * single_arc_y(&arcs[1], 1 - inner_weight)
+                        : anchored_y(curves, anchors, u, v, inner_weight,
+                                     outer * sx, spine_x - bounds.left, sx);
+        ys[i] = bounds.top + y;
         if (i)
             arc[i] = arc[i - 1] + hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]);
     }
@@ -698,7 +770,7 @@ static void render_half(const uint8_t *source, unsigned width, unsigned height,
 }
 
 int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
-                       const BookPage bounds[2], BookSpread *spread,
+                       const BookPage bounds[2], BookSpread *spread, unsigned arc_sides,
                        BookTrace trace, void *context)
 {
     if (!source || !bounds || !spread || width > 20000 || height > 20000 ||
@@ -746,6 +818,15 @@ int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
             anchors[i].inner[end] = refine_anchor(views[i], edge, fold, i ? 1 : -1, end, 0, end || gutter_start < 0 ? -1 : gutter_start - bounds[i].top);
         }
     }
+    SingleArc arcs[2][2];
+    const SingleArc *selected[2] = {NULL, NULL};
+    for (unsigned side = 0; side < 2; ++side) {
+        if (arc_sides & (BOOK_ARC_LEFT << side)) {
+            arcs[side][0] = fit_single_arc(&curves[side], &anchors[side], bounds[side], seam - 0.5 + offset, 0);
+            arcs[side][1] = fit_single_arc(&curves[side], &anchors[side], bounds[side], seam - 0.5, 1);
+            selected[side] = arcs[side];
+        }
+    }
     unsigned left = curves[0].width, columns = left + curves[1].width;
     unsigned rows = (curves[0].height + curves[1].height) / 2;
     uint8_t *result = malloc((size_t)columns * rows * 3);
@@ -758,9 +839,9 @@ int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
         unsigned level = lround(v * BOOK_TRACE_STEPS);
         BookTrace trace_row = y == (unsigned)lround((rows - 1) * level / (double)BOOK_TRACE_STEPS) ? trace : NULL;
         render_half(source, width, height, &curves[0], &anchors[0], bounds[0], 0,
-                    v, spine_x, row, left, trace_row, context, level);
+                    v, spine_x, selected[0], row, left, trace_row, context, level);
         render_half(source, width, height, &curves[1], &anchors[1], bounds[1], 1,
-                    v, spine_x, row + 3 * left, columns - left, trace_row, context, level);
+                    v, spine_x, selected[1], row + 3 * left, columns - left, trace_row, context, level);
     }
     *spread = (BookSpread){result, columns, rows, left};
     return 1;

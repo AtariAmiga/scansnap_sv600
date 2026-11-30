@@ -116,6 +116,7 @@ int main(int argc, char **argv)
 {
     const char *program = argv[0];
     int dewarp = 0;
+    unsigned arc_sides = 0;
     const char *contour_path = NULL;
     while (argc > 4) {
         if (!strcmp(argv[1], "--dewarp"))
@@ -123,7 +124,16 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[1], "--no-rgb")) {
             /* Compatible with older commands for already calibrated inputs. */
         }
-        else if (argc > 5 && !strcmp(argv[1], "--contours") && !contour_path) {
+        else if (argc > 5 && !strcmp(argv[1], "--arcs") && !arc_sides) {
+            if (!strcmp(argv[2], "gauche") || !strcmp(argv[2], "deux"))
+                arc_sides |= BOOK_ARC_LEFT;
+            if (!strcmp(argv[2], "droite") || !strcmp(argv[2], "deux"))
+                arc_sides |= BOOK_ARC_RIGHT;
+            if (!arc_sides)
+                break;
+            --argc;
+            ++argv;
+        } else if (argc > 5 && !strcmp(argv[1], "--contours") && !contour_path) {
             contour_path = argv[2];
             --argc;
             ++argv;
@@ -132,9 +142,9 @@ int main(int argc, char **argv)
         --argc;
         ++argv;
     }
-    if (argc != 4 || !strcmp(argv[2], argv[3]) ||
+    if (argc != 4 || !strcmp(argv[2], argv[3]) || (arc_sides && !dewarp) ||
         (contour_path && (!dewarp || !strcmp(contour_path, argv[2]) || !strcmp(contour_path, argv[3])))) {
-        fprintf(stderr, "Usage : %s [--dewarp] [--contours TRACE.svg] DOUBLE-PAGE.ppm GAUCHE.ppm DROITE.ppm\n", program);
+        fprintf(stderr, "Usage : %s [--dewarp] [--arcs gauche|droite|deux] [--contours TRACE.svg] DOUBLE-PAGE.ppm GAUCHE.ppm DROITE.ppm\n", program);
         return 2;
     }
     FILE *file = fopen(argv[1], "rb");
@@ -165,7 +175,7 @@ int main(int argc, char **argv)
             }
             fprintf(plot.file, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %u %u\">\n", width, height);
         }
-        int result = book_spread_dewarp(rgb, width, height, pages, &spread,
+        int result = book_spread_dewarp(rgb, width, height, pages, &spread, arc_sides,
                                         plot.file ? trace_curve : NULL, &plot);
         if (plot.file) {
             if (result <= 0) {

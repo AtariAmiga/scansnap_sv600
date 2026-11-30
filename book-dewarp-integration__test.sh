@@ -23,3 +23,10 @@ test "$(grep -c 'stroke-dasharray' "$work/contours.svg")" -eq 1
 # 4. Comparer les lignes bleues des deux pages et leur hauteur après la coupe.
 "$build/test-book-dewarp" "$work/left.ppm" "$work/rect-left.ppm" \
     "$work/right.ppm" "$work/rect-right.ppm"
+
+# 5. Rejouer le mode arc sur la page droite et comparer la page gauche octet par octet.
+"$build/sv600-split-book" --dewarp --arcs droite "$work/calibrated.ppm" \
+    "$work/arc-left.ppm" "$work/arc-right.ppm"
+cmp "$work/rect-left.ppm" "$work/arc-left.ppm"
+"$build/test-book-dewarp" "$work/left.ppm" "$work/arc-left.ppm" \
+    "$work/right.ppm" "$work/arc-right.ppm"
