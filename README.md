@@ -193,6 +193,8 @@ Le mode facultatif `--dewarp --arcs droite` ajuste un arc par bord sur la page d
 
 Pour inspecter les contours utilisés, ajoutez `--contours contours.svg` avec `--dewarp`. Le SVG transparent utilise les coordonnées du PPM fourni et peut être superposé à celui-ci.
 
+Ajoutez `--recadrage 118 cadre.ppm` pour exporter la double page calibrée recadrée autour des pages détectées. La marge est exprimée en pixels. 118 pixels représentent environ 1 cm à 300 dpi nominal. Le cadre est limité aux pixels disponibles et préserve leur résolution. Avec `--contours`, le SVG s’aligne sur le PPM recadré.
+
 `make test-book-dewarp` vérifie le redressement de deux courbures opposées synthétiques et mesure le redressement d’une ligne du quadrillage sur chaque page sur la capture brute du cahier dans `pages-livre/book-page-dewarp/fixtures/`.
 
 Le recalage RVB appartient au module scanner. Le découpage prend l’image fournie comme entrée et peut être compilé séparément avec `make -C pages-livre`. `make -C pages-livre test-pages` exécute les tests unitaires de ce module.

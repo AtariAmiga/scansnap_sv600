@@ -18,7 +18,9 @@ gzip -dc "$fixture" > "$work/raw.ppm"
 # 3. Vérifier le tracé des deux bords, de la reliure et des courbes.
 test "$(grep -c '^<polyline' "$work/contours.svg")" -eq 14
 test "$(grep -c 'stroke="#8dfa55"' "$work/contours.svg")" -eq 2
-test "$(grep -c 'stroke-dasharray' "$work/contours.svg")" -eq 1
+test "$(grep -c '^<polyline.*stroke-dasharray=' "$work/contours.svg")" -eq 4
+test "$(grep -c '^<polyline.*stroke-opacity="0.36"' "$work/contours.svg")" -eq 10
+test "$(grep -c '^<path.*stroke-dasharray=' "$work/contours.svg")" -eq 1
 
 # 4. Comparer les lignes bleues des deux pages et leur hauteur après la coupe.
 "$build/test-book-dewarp" "$work/left.ppm" "$work/rect-left.ppm" \
@@ -30,3 +32,24 @@ test "$(grep -c 'stroke-dasharray' "$work/contours.svg")" -eq 1
 cmp "$work/rect-left.ppm" "$work/arc-left.ppm"
 "$build/test-book-dewarp" "$work/left.ppm" "$work/arc-left.ppm" \
     "$work/right.ppm" "$work/arc-right.ppm"
+
+# 6. Exporter un cadre sans rééchantillonnage et vérifier son alignement avec le SVG.
+"$build/sv600-split-book" --dewarp --arcs droite --recadrage 118 "$work/frame.ppm" \
+    --contours "$work/frame.svg" "$work/calibrated.ppm" "$work/frame-left.ppm" "$work/frame-right.ppm"
+set -- $(sed -n '1s/.*viewBox="\([0-9 ]*\)".*/\1/p' "$work/frame.svg")
+test "$#" -eq 4
+x=$1 y=$2 width=$3 height=$4
+test "$(sed -n '2{p;q;}' "$work/frame.ppm")" = "$width $height"
+set -- $(sed -n '2{p;q;}' "$work/calibrated.ppm")
+source_width=$1 source_height=$2
+test "$((x + width))" -le "$source_width"
+test "$((y + height))" -le "$source_height"
+test "$width" -lt "$source_width"
+source_header=$(head -n 3 "$work/calibrated.ppm" | wc -c)
+frame_header=$(head -n 3 "$work/frame.ppm" | wc -c)
+dd if="$work/calibrated.ppm" bs=1 skip="$((source_header + 3 * (y * source_width + x)))" \
+    count="$((3 * width))" status=none > "$work/source-row"
+dd if="$work/frame.ppm" bs=1 skip="$frame_header" count="$((3 * width))" status=none |
+    cmp "$work/source-row" -
+cmp "$work/arc-left.ppm" "$work/frame-left.ppm"
+cmp "$work/arc-right.ppm" "$work/frame-right.ppm"

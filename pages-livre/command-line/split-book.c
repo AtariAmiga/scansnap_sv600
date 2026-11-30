@@ -43,23 +43,17 @@ static int save_ppm(const char *path, const uint8_t *rgb, unsigned width, BookPa
 {
     unsigned columns = page.right - page.left;
     unsigned rows = page.bottom - page.top;
-    size_t stride = (size_t)columns * 3;
-    size_t bytes = stride * rows;
-    uint8_t *crop = malloc(bytes);
-    if (!crop)
-        return -1;
-    for (unsigned y = 0; y < rows; ++y)
-        memcpy(crop + y * stride,
-               rgb + 3 * ((size_t)(page.top + y) * width + page.left), stride);
     FILE *file = fopen(path, "wbx");
     if (!file) {
         perror(path);
-        free(crop);
         return -1;
     }
-    int failed = fprintf(file, "P6\n%u %u\n255\n", columns, rows) < 0 ||
-                 fwrite(crop, 1, bytes, file) != bytes;
-    free(crop);
+    int failed = fprintf(file, "P6\n%u %u\n255\n", columns, rows) < 0;
+    size_t stride = (size_t)columns * 3;
+    for (unsigned y = page.top; y < page.bottom && !failed; ++y) {
+        const uint8_t *row = rgb + 3 * ((size_t)y * width + page.left);
+        failed = fwrite(row, 1, stride, file) != stride;
+    }
     if (fclose(file) == EOF)
         failed = 1;
     if (failed)
@@ -67,6 +61,20 @@ static int save_ppm(const char *path, const uint8_t *rgb, unsigned width, BookPa
     return failed ? -1 : 0;
 }
 
+static BookPage spread_frame(const BookPage pages[2], unsigned width, unsigned height,
+                             unsigned padding)
+{
+    unsigned left = pages[0].left;
+    unsigned right = pages[1].right;
+    unsigned top = pages[0].top < pages[1].top ? pages[0].top : pages[1].top;
+    unsigned bottom = pages[0].bottom > pages[1].bottom ? pages[0].bottom : pages[1].bottom;
+    return (BookPage){
+        left > padding ? left - padding : 0,
+        top > padding ? top - padding : 0,
+        width - right > padding ? right + padding : width,
+        height - bottom > padding ? bottom + padding : height
+    };
+}
 
 
 typedef struct {
@@ -82,8 +90,10 @@ static void trace_curve(void *context, unsigned side, unsigned level,
     int border = level == 0 || level == BOOK_TRACE_STEPS;
     const char *color = border ? (side ? "#ff654d" : "#ffa020") :
                                  (side ? "#569fff" : "#00dff4");
-    fprintf(plot->file, "<polyline fill=\"none\" stroke=\"%s\" stroke-width=\"%u\" points=\"",
-            color, border ? 20u : 11u);
+    fprintf(plot->file, "<polyline fill=\"none\" stroke=\"%s\" stroke-width=\"%u\" "
+            "stroke-opacity=\"%s\"%s points=\"",
+            color, border ? 7u : 5u, border ? "0.65" : "0.36",
+            border ? " stroke-dasharray=\"24 17\"" : "");
     for (unsigned i = 0; i < count; ++i)
         fprintf(plot->file, "%.2f,%.2f ", x[i], y[i]);
     fputs("\"/>\n", plot->file);
@@ -102,10 +112,10 @@ static int finish_plot(ContourPlot *plot)
 {
     for (unsigned side = 0; side < 2; ++side) {
         const double *top = plot->outer[side][0], *bottom = plot->outer[side][1];
-        fprintf(plot->file, "<path fill=\"none\" stroke=\"#8dfa55\" stroke-width=\"20\" "
+        fprintf(plot->file, "<path fill=\"none\" stroke=\"#8dfa55\" stroke-width=\"7\" stroke-opacity=\"0.65\" "
                 "d=\"M %.2f %.2f L %.2f %.2f\"/>\n", top[0], top[1], bottom[0], bottom[1]);
     }
-    fprintf(plot->file, "<path fill=\"none\" stroke=\"#fff061\" stroke-width=\"19\" "
+    fprintf(plot->file, "<path fill=\"none\" stroke=\"#fff061\" stroke-width=\"7\" stroke-opacity=\"0.65\" "
             "stroke-dasharray=\"56 34\" d=\"M %.2f %.2f L %.2f %.2f\"/>\n",
             plot->inner[0][0][0], (plot->inner[0][0][1] + plot->inner[1][0][1]) / 2,
             plot->inner[0][1][0], (plot->inner[0][1][1] + plot->inner[1][1][1]) / 2);
@@ -118,6 +128,8 @@ int main(int argc, char **argv)
     int dewarp = 0;
     unsigned arc_sides = 0;
     const char *contour_path = NULL;
+    const char *crop_path = NULL;
+    unsigned padding = 0;
     while (argc > 4) {
         if (!strcmp(argv[1], "--dewarp"))
             dewarp = 1;
@@ -137,14 +149,26 @@ int main(int argc, char **argv)
             contour_path = argv[2];
             --argc;
             ++argv;
+        } else if (argc > 6 && !strcmp(argv[1], "--recadrage") && !crop_path) {
+            char *end;
+            unsigned long value = strtoul(argv[2], &end, 10);
+            if (!isdigit((unsigned char)argv[2][0]) || *end || value > 20000)
+                break;
+            padding = (unsigned)value;
+            crop_path = argv[3];
+            argc -= 2;
+            argv += 2;
         } else
             break;
         --argc;
         ++argv;
     }
     if (argc != 4 || !strcmp(argv[2], argv[3]) || (arc_sides && !dewarp) ||
-        (contour_path && (!dewarp || !strcmp(contour_path, argv[2]) || !strcmp(contour_path, argv[3])))) {
-        fprintf(stderr, "Usage : %s [--dewarp] [--arcs gauche|droite|deux] [--contours TRACE.svg] DOUBLE-PAGE.ppm GAUCHE.ppm DROITE.ppm\n", program);
+        (contour_path && (!dewarp || !strcmp(contour_path, argv[2]) || !strcmp(contour_path, argv[3]))) ||
+        (crop_path && (!strcmp(crop_path, argv[2]) || !strcmp(crop_path, argv[3]) ||
+                       (contour_path && !strcmp(crop_path, contour_path))))) {
+        fprintf(stderr, "Usage : %s [--dewarp] [--arcs gauche|droite|deux] [--contours TRACE.svg]\n"
+                        "        [--recadrage MARGE_PX CADRE.ppm] DOUBLE-PAGE.ppm GAUCHE.ppm DROITE.ppm\n", program);
         return 2;
     }
     FILE *file = fopen(argv[1], "rb");
@@ -162,6 +186,15 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    BookPage frame = {0, 0, width, height};
+    if (crop_path) {
+        frame = spread_frame(pages, width, height, padding);
+        if (save_ppm(crop_path, rgb, width, frame)) {
+            free(rgb);
+            return 1;
+        }
+    }
+
     unsigned source_spine = pages[1].left, source_width = width;
     if (dewarp) {
         BookSpread spread;
@@ -173,7 +206,11 @@ int main(int argc, char **argv)
                 free(rgb);
                 return 1;
             }
-            fprintf(plot.file, "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %u %u\">\n", width, height);
+            unsigned frame_width = frame.right - frame.left;
+            unsigned frame_height = frame.bottom - frame.top;
+            fprintf(plot.file, "<svg xmlns=\"http://www.w3.org/2000/svg\" "
+                    "width=\"%u\" height=\"%u\" viewBox=\"%u %u %u %u\">\n",
+                    frame_width, frame_height, frame.left, frame.top, frame_width, frame_height);
         }
         int result = book_spread_dewarp(rgb, width, height, pages, &spread, arc_sides,
                                         plot.file ? trace_curve : NULL, &plot);
