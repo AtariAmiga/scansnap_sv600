@@ -3,7 +3,7 @@ set -eu
 
 # 1. Préparer un dossier isolé et rejouer la connexion puis le retrait du scanner.
 build=$1
-fixtures=_testing_tools/fixtures
+fixtures=scanner-sv600/_testing_tools/fixtures
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 mkdir "$scratch/devices"
@@ -64,7 +64,7 @@ printf 'Descripteur, diagnostic, bouton et image complète : OK\n'
 
 # 7. Préparer le rejeu avec le même mode de lancement que le service utilisateur.
 grep -Fxq 'ExecStart=/usr/libexec/sv600-capture --watch %h/Scans' \
-    packaging/sv600-button.service
+    scanner-sv600/packaging/sv600-button.service
 run_service_replay()
 {
     scenario=$1

@@ -1,6 +1,6 @@
 # ScanSnap SV600 sous Linux
 
-Le script `./sv600-probe` relève les interfaces du SV600 dans sysfs et indique si le processus a accès aux nœuds USB. Il ne communique pas directement avec le périphérique.
+Le script `./scanner-sv600/sv600-probe` relève les interfaces du SV600 dans sysfs et indique si le processus a accès aux nœuds USB. Il ne communique pas directement avec le périphérique.
 
 ## Résultats sur le SV600 testé
 
@@ -31,7 +31,7 @@ La sonde `scanner-protocol/scanner-protocol.c` teste les trois derniers échange
 
 ```sh
 make build/sv600-capture
-./sv600-probe
+./scanner-sv600/sv600-probe
 build/sv600-capture /dev/bus/usb/BBB/DDD
 ```
 
@@ -68,7 +68,7 @@ L’activation du flux UVC n’a pas résolu l’erreur de démarrage. L’ajout
 
 ```sh
 make build/sv600-capture
-./sv600-probe
+./scanner-sv600/sv600-probe
 build/sv600-capture /dev/bus/usb/BBB/DDD > capture.ppm
 ```
 
@@ -109,11 +109,11 @@ make deb
 make test
 ```
 
-Les tests utilisent les en-têtes fournis par `libsane-dev` et ne requièrent ni scanner connecté ni privilèges particuliers. Les fichiers dans `_testing_tools/fixtures` proviennent des échanges enregistrés sur le SV600 sous Ubuntu le 28 novembre 2026. Ils comprennent les attributs sysfs des deux fonctions USB, le descripteur du scanner, la lecture des paramètres, trois lectures autour de l’appui physique sur Scan et une capture couleur complète.
+Les tests utilisent les en-têtes fournis par `libsane-dev` et ne requièrent ni scanner connecté ni privilèges particuliers. Les fichiers dans `scanner-sv600/_testing_tools/fixtures` proviennent des échanges enregistrés sur le SV600 sous Ubuntu le 28 novembre 2026. Ils comprennent les attributs sysfs des deux fonctions USB, le descripteur du scanner, la lecture des paramètres, trois lectures autour de l’appui physique sur Scan et une capture couleur complète.
 
 Le rejeu vérifie les octets envoyés, l’ordre des transferts, les longueurs, les états du panneau, le rejet d’un transfert tronqué et la fin de flux SANE. Les données d’image sont remplacées par un motif déterministe de la même longueur. Le fichier PPM et le raster SANE sont vérifiés indépendamment.
 
-Pour enregistrer d’autres échanges, utilisez les exécutables de test sans définir `SV600_REPLAY`. Redirigez la sortie d’erreur vers un fichier de trace. Le mot `pixels` marque les réponses volumineuses du scanner et préserve leur longueur. Remplacez `BBB/DDD` par l’adresse affichée par `./sv600-probe`.
+Pour enregistrer d’autres échanges, utilisez les exécutables de test sans définir `SV600_REPLAY`. Redirigez la sortie d’erreur vers un fichier de trace. Le mot `pixels` marque les réponses volumineuses du scanner et préserve leur longueur. Remplacez `BBB/DDD` par l’adresse affichée par `./scanner-sv600/sv600-probe`.
 
 ```sh
 make build/test-capture build/test-panel
@@ -132,25 +132,16 @@ La trace `cancel.usb` contient un appui physique pendant le transfert du raster,
 
 ## Organisation des sources
 
-Chaque dossier source correspond à une responsabilité. Les en-têtes, implémentations et tests C propres au composant sont colocés et les tests C portent le suffixe `__test.c`.
+Le projet a deux ensembles de sources. Les en-têtes, les implémentations et les tests C restent côte à côte dans chaque composant.
 
 | Dossier | Responsabilité |
 | --- | --- |
-| `usb-transport/` | Découverte du scanner et transport USB |
-| `scan-buttons/` | Lecture des boutons |
-| `scanner-protocol/` | Protocole de numérisation et d’annulation |
-| `ppm-capture/` | Écriture de l’image PPM |
-| `scan-button-service/` | Déclenchement par bouton et publication des fichiers |
-| `sane-backend/` | Backend SANE |
-| `geometric-correction/` | Calibration de la mire et redressement des images |
-| `rgb-alignment/` | Recalage des canaux rouge et bleu sur le vert pour réduire les franges |
-| `book-page-split/` | Détection de la reliure et séparation des deux pages |
-| `book-page-dewarp/` | Estimation de la courbure et redressement d’une page |
-| `command-line/` | Point d’entrée de la commande |
+| `scanner-sv600/` | Accès USB, boutons, capture, SANE, recalage RVB et correction géométrique. La sortie est un PPM calibré. |
+| `pages-livre/` | Détection des pages et de la reliure, redressement par splines, export des contours et découpage à partir d’un PPM. |
 
-Les scénarios qui exercent plusieurs composants sont lancés à la racine par `integration__test.sh` et `book-dewarp-integration__test.sh`. Les outils de capture et de rejeu ainsi que les traces USB partagées sont dans `_testing_tools/`.
+Les scénarios qui exercent plusieurs composants sont lancés à la racine par `integration__test.sh` et `book-dewarp-integration__test.sh`. Les outils de capture et de rejeu ainsi que les traces USB partagées sont dans `scanner-sv600/_testing_tools/`.
 
-La mire brute est conservée dans `geometric-correction/fixtures/calibration/`, auprès de son test. Le découpage de livre et le recalage RVB utilisent des images synthétiques générées dans leurs tests C. La numérisation brute du livre a servi à la validation manuelle.
+La mire brute est conservée dans `scanner-sv600/geometric-correction/fixtures/calibration/`, auprès de son test. Le découpage de livre et le recalage RVB utilisent des images synthétiques générées dans leurs tests C. La numérisation brute du livre a servi à la validation manuelle.
 
 ## Calibration géométrique et netteté
 
@@ -158,7 +149,7 @@ Le composant `geometric-correction/` calibre une capture brute de la mire à par
 
 ```sh
 make build/sv600-calibrate
-gzip -dc geometric-correction/fixtures/calibration/mire-sv600-brute.ppm.gz > /tmp/mire-sv600.ppm
+gzip -dc scanner-sv600/geometric-correction/fixtures/calibration/mire-sv600-brute.ppm.gz > /tmp/mire-sv600.ppm
 build/sv600-calibrate /tmp/mire-sv600.ppm > mire-sv600-redressee.ppm
 make test-geometry
 ```
@@ -183,25 +174,25 @@ scanimage -d sv600:usb --geometry-correction=no --rgb-alignment=no --format=png 
 L’outil de séparation cherche les pages claires sur un fond plus sombre, repère le creux formé par la reliure au bas du livre et produit un recadrage par page. Placez le livre avec la reliure à peu près verticale et visible jusqu’au bas des pages.
 
 ```sh
-make build/sv600-split-book
-scanimage -d sv600:usb --geometry-correction=no --rgb-alignment=no --format=pnm > livre-brut.ppm
-build/sv600-split-book livre-brut.ppm page-gauche.ppm page-droite.ppm
+make -C pages-livre
+pages-livre/build/sv600-split-book livre-calibre.ppm page-gauche.ppm page-droite.ppm
 ```
 
 Pour obtenir deux pages rectangulaires, préparez d’abord la capture brute avec le profil du SV600. Cette étape réaligne les canaux RVB puis corrige le trapèze en prolongeant le maillage de calibration au-delà du recadrage SANE habituel.
 
 ```sh
 make build/sv600-prepare-book build/sv600-split-book
+scanimage -d sv600:usb --geometry-correction=no --rgb-alignment=no --format=pnm > livre-brut.ppm
 build/sv600-prepare-book < livre-brut.ppm > livre-calibre.ppm
-build/sv600-split-book --dewarp --no-rgb livre-calibre.ppm gauche-redressee.ppm droite-redressee.ppm
+build/sv600-split-book --dewarp livre-calibre.ppm gauche-redressee.ppm droite-redressee.ppm
 ```
 
-Le redressement fonctionne aussi sur un PPM déjà calibré. Il ajuste les splines du haut et du bas sur les deux côtés, interpole séparément de chaque côté de la reliure, puis rassemble les deux côtés pour redresser la double page sur un seul raster. Les bords latéraux sont ajustés comme des droites. Quand plusieurs feuilles dépassent, le programme recherche une ombre de bord continue sur toute la hauteur pour sélectionner la feuille du dessus. Les coins sont affinés à partir du contraste papier-fond. Pour une feuille superposée, la fin de l’ombre du bord latéral peut aussi repérer le coin inférieur. Un pli sombre assez net affine le début de la reliure. Les courbes restent souples près du pli et tendent vers une droite près des coins. La coupe intervient ensuite à la position de la reliure dans ce raster. Les deux pages ont ainsi la même hauteur. Si les contours sont insuffisants, le programme livre le recadrage et le signale. Le modèle peut laisser une courbure résiduelle si les lignes imprimées s’écartent des courbes interpolées.
+Le redressement fonctionne aussi sur un PPM déjà calibré. Il ajuste les splines du haut et du bas sur les deux côtés, interpole séparément de chaque côté de la reliure, puis rassemble les deux côtés pour redresser la double page sur un seul raster. Les bords latéraux sont ajustés comme des droites. Quand plusieurs feuilles dépassent, le programme recherche une ombre de bord continue sur toute la hauteur pour sélectionner la feuille du dessus. Les coins sont affinés à partir du contraste papier-fond. Pour une feuille superposée, le programme suit l’ombre du bord latéral depuis le milieu de la page pour raffiner les deux coins. Un pli sombre assez net affine le début de la reliure. Les courbes restent souples près du pli et tendent vers une droite près des coins. La coupe intervient ensuite à la position de la reliure dans ce raster. Les deux pages ont ainsi la même hauteur. Si les contours sont insuffisants, le programme livre le recadrage et le signale. Le modèle peut laisser une courbure résiduelle si les lignes imprimées s’écartent des courbes interpolées.
 
 Pour inspecter les contours utilisés, ajoutez `--contours contours.svg` avec `--dewarp`. Le SVG transparent utilise les coordonnées du PPM fourni et peut être superposé à celui-ci.
 
-`make test-book-dewarp` vérifie le redressement de deux courbures opposées synthétiques et mesure le redressement d’une ligne du quadrillage sur chaque page sur la capture brute du cahier dans `book-page-dewarp/fixtures/`.
+`make test-book-dewarp` vérifie le redressement de deux courbures opposées synthétiques et mesure le redressement d’une ligne du quadrillage sur chaque page sur la capture brute du cahier dans `pages-livre/book-page-dewarp/fixtures/`.
 
-Le découpage applique aussi le recalage RVB du composant `rgb-alignment/`. Il compare les gradients du rouge et du bleu à ceux du vert, mesure le décalage par bandes horizontales, puis interpole les décalages entre bandes avant de produire chaque page. Sur le livre testé, le décalage vertical varie avec la hauteur de la page. La correction conserve les couleurs du document. Le test synthétique vérifie la réduction des franges sur des traits noirs et la conservation d’une plage de couleur uniforme.
+Le recalage RVB appartient au module scanner. Le découpage prend l’image fournie comme entrée et peut être compilé séparément avec `make -C pages-livre`. `make -C pages-livre test-pages` exécute les tests unitaires de ce module.
 
 À partir de la version 0.1.3, **Simple Scan** reçoit le recalage RVB par défaut via `sv600:usb`. SANE mesure les décalages dans le raster acquis et aligne les canaux avant le redressement géométrique. L’option `rgb-alignment` permet de désactiver ce traitement indépendamment de `geometry-correction`. Avec la correction géométrique désactivée seule, le backend conserve le champ complet et réduit les franges.

@@ -551,59 +551,83 @@ static EdgeAnchor refine_anchor(PageView view, const double edge[COLUMNS],
 }
 
 
-/* When the selected leaf sits over another sheet, follow its side shadow
- * to its last sustained point. The background outline can extend below it. */
-static double bottom_of_leaf(PageView view, const PageCurves *curves,
-                             int inward, double estimate)
+/* Continue the same side shadow from the middle of a nested sheet. Near
+ * the top it can become a paper-to-background transition. */
+static double follow_leaf_end(PageView view, const PageCurves *curves, int inward,
+                              double estimate, int bottom, unsigned extra_top)
 {
     if (!curves->nested)
-        return -1;
+        return -HUGE_VAL;
     double unit = (view.width - 1.0) / (COLUMNS - 1);
     int step = (int)fmax(1, view.height / 600);
     int flank = (int)fmax(3, unit);
-    int range = (int)ceil(2 * unit);
-    int first = (int)fmax(0, estimate - view.height / 8.0);
-    int last = (int)fmin(view.height - 1, estimate);
-    int latest = -1;
+    int range = (int)ceil(2.5 * unit);
+    int direction = bottom ? 1 : -1;
+    int first = view.height / 2;
+    int last = (int)fmin(view.height - 1, fmax(-(double)extra_top,
+                           estimate + direction * (view.height / 18.0)));
+    PageView extended = view;
+    extended.pixels -= 3 * (size_t)extra_top * view.stride;
+    extended.height += extra_top;
+    double displacement = 0;
+    int latest = first, strong_shadow = 0;
     unsigned present = 0, absent = 0;
-    int strong_shadow = 0;
-    for (int y = first; y <= last; y += step) {
-        int center = lround(unit * (curves->intercept + curves->slope * y) -
-                            inward * 0.85 * unit);
-        int peak = 0;
-        for (int x = center - range; x <= center + range; ++x) {
-            int strength = edge_shadow(view, x, y, flank, 105);
-            if (strength > peak)
+    for (int y = first; direction * (last - y) >= 0; y += direction * step) {
+        double predicted = unit * (curves->intercept + curves->slope * y - inward * 0.85);
+        int center = lround(predicted + displacement);
+        int radius = (int)fmax(3, !present ? range : unit * 0.65);
+        int peak = 0, best = 0, position = center;
+        for (int x = center - radius; x <= center + radius; ++x) {
+            if (x < flank || x + flank >= (int)view.width)
+                continue;
+            unsigned sample_y = y + (int)extra_top;
+            int strength = edge_shadow(extended, x, sample_y, flank, 105);
+            if (!bottom && y < estimate + view.height / 15.0) {
+                int inside = row_light(extended, x + inward * flank, sample_y);
+                int outside = row_light(extended, x - inward * flank, sample_y);
+                if (inside >= 115 && outside < 105)
+                    strength = (int)fmax(strength, inside - outside);
+            }
+            int score = strength - abs(x - center);
+            if (fabs(x - predicted) <= range && score > best) {
+                best = score;
                 peak = strength;
+                position = x;
+            }
         }
-        if (y < first + (last - first) / 2 && peak > strong_shadow)
+        if (abs(y - first) < (int)view.height / 8 && peak > strong_shadow)
             strong_shadow = peak;
-        int minimum_shadow = (int)fmax(9, 0.36 * strong_shadow);
-        if (peak >= minimum_shadow) {
+        int minimum = (int)fmax(9, 0.36 * strong_shadow);
+        if (peak >= minimum) {
             latest = y;
             ++present;
             absent = 0;
-        } else if (++absent * step > view.height / 70 && present * step > view.height / 35) {
+            displacement = position - predicted;
+        } else if (++absent * step > view.height / 42 && present) {
             break;
         }
     }
-    if (present * step <= view.height / 35 || latest < 0 ||
-        estimate - latest < view.height / 100.0 || estimate - latest > view.height / 13.0)
-        return -1;
+    if (present * step < view.height / 5 || !present ||
+        fabs(estimate - latest) > view.height / 10.0)
+        return -HUGE_VAL;
     return latest;
 }
 
-static EdgeAnchor refine_nested_bottom(PageView view, const PageCurves *curves, int inward,
-                                        double corner, double estimate)
+static EdgeAnchor refine_nested_end(PageView view, const PageCurves *curves, int inward,
+                                     double corner, const double edge[COLUMNS], int bottom,
+                                     unsigned available_above)
 {
-    double endpoint = bottom_of_leaf(view, curves, inward, estimate);
-    if (endpoint < 0)
-        return (EdgeAnchor){0};
     double unit = (view.width - 1.0) / (COLUMNS - 1);
+    double estimate = spline(edge, corner / unit);
+    unsigned extra_top = bottom ? 0 : (unsigned)fmin(available_above, view.height / 18);
+    double endpoint = follow_leaf_end(view, curves, inward, estimate, bottom, extra_top);
+    if (!isfinite(endpoint) || fabs(endpoint - estimate) < view.height / 100.0)
+        return (EdgeAnchor){0};
     double near_x = corner + inward * view.width / 5.0;
-    double near_y = spline(curves->lower, near_x / unit);
+    double near_y = spline(edge, near_x / unit);
     return (EdgeAnchor){endpoint, (near_y - endpoint) / (near_x - corner), 1};
 }
+
 static double smooth_weight(double x)
 {
     x = fmax(0, fmin(1, x));
@@ -713,12 +737,11 @@ int book_spread_dewarp(const uint8_t *source, unsigned width, unsigned height,
             double y = spline(edge, i ? COLUMNS - 1 : 0);
             double x = unit * (curves[i].intercept + curves[i].slope * y);
             anchors[i].outer[end] = refine_anchor(views[i], edge, x, i ? -1 : 1, end, 1, -1);
-            if (end) {
-                EdgeAnchor nested = refine_nested_bottom(views[i], &curves[i], i ? -1 : 1, x,
-                                                         spline(edge, x / unit));
-                if (nested.valid)
-                    anchors[i].outer[end] = nested;
-            }
+            EdgeAnchor nested = refine_nested_end(views[i], &curves[i], i ? -1 : 1, x, edge, end, bounds[i].top);
+            EdgeAnchor corner = anchors[i].outer[end];
+            if (nested.valid && (end || !corner.valid || nested.value < corner.value ||
+                                 nested.value - corner.value > views[i].height / 60.0))
+                anchors[i].outer[end] = nested;
             double fold = seam - 0.5 + (end ? 0 : offset) - bounds[i].left;
             anchors[i].inner[end] = refine_anchor(views[i], edge, fold, i ? 1 : -1, end, 0, end || gutter_start < 0 ? -1 : gutter_start - bounds[i].top);
         }

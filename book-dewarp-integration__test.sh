@@ -11,8 +11,8 @@ gzip -dc "$fixture" > "$work/raw.ppm"
 "$build/sv600-prepare-book" < "$work/raw.ppm" > "$work/calibrated.ppm"
 
 # 2. Séparer les pages avant et après le redressement par splines.
-"$build/sv600-split-book" --no-rgb "$work/calibrated.ppm" "$work/left.ppm" "$work/right.ppm"
-"$build/sv600-split-book" --dewarp --no-rgb --contours "$work/contours.svg" "$work/calibrated.ppm" \
+"$build/sv600-split-book" "$work/calibrated.ppm" "$work/left.ppm" "$work/right.ppm"
+"$build/sv600-split-book" --dewarp --contours "$work/contours.svg" "$work/calibrated.ppm" \
     "$work/rect-left.ppm" "$work/rect-right.ppm"
 
 # 3. Vérifier le tracé des deux bords, de la reliure et des courbes.

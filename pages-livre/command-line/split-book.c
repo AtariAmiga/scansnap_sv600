@@ -1,6 +1,5 @@
 #include "book-page-split/book-page-split.h"
 #include "book-page-dewarp/book-page-dewarp.h"
-#include "rgb-alignment/rgb-alignment.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -40,8 +39,7 @@ static uint8_t *read_ppm(FILE *file, unsigned *width, unsigned *height)
     return rgb;
 }
 
-static int save_ppm(const char *path, const uint8_t *rgb, unsigned width, BookPage page,
-                    int align_rgb)
+static int save_ppm(const char *path, const uint8_t *rgb, unsigned width, BookPage page)
 {
     unsigned columns = page.right - page.left;
     unsigned rows = page.bottom - page.top;
@@ -53,13 +51,6 @@ static int save_ppm(const char *path, const uint8_t *rgb, unsigned width, BookPa
     for (unsigned y = 0; y < rows; ++y)
         memcpy(crop + y * stride,
                rgb + 3 * ((size_t)(page.top + y) * width + page.left), stride);
-    ChromaticAlignment alignment;
-    if (align_rgb && chromatic_align(crop, columns, rows, &alignment)) {
-        free(crop);
-        fprintf(stderr, "Impossible de recaler les canaux pour %s.\n", path);
-        return -1;
-    }
-
     FILE *file = fopen(path, "wbx");
     if (!file) {
         perror(path);
@@ -73,9 +64,6 @@ static int save_ppm(const char *path, const uint8_t *rgb, unsigned width, BookPa
         failed = 1;
     if (failed)
         remove(path);
-    else if (align_rgb)
-        fprintf(stderr, "%s : recalage vérifié sur %u bandes rouges et %u bandes bleues\n",
-                path, alignment.measured[0], alignment.measured[1]);
     return failed ? -1 : 0;
 }
 
@@ -127,13 +115,14 @@ static int finish_plot(ContourPlot *plot)
 int main(int argc, char **argv)
 {
     const char *program = argv[0];
-    int dewarp = 0, align_rgb = 1;
+    int dewarp = 0;
     const char *contour_path = NULL;
     while (argc > 4) {
         if (!strcmp(argv[1], "--dewarp"))
             dewarp = 1;
-        else if (!strcmp(argv[1], "--no-rgb"))
-            align_rgb = 0;
+        else if (!strcmp(argv[1], "--no-rgb")) {
+            /* Compatible with older commands for already calibrated inputs. */
+        }
         else if (argc > 5 && !strcmp(argv[1], "--contours") && !contour_path) {
             contour_path = argv[2];
             --argc;
@@ -145,7 +134,7 @@ int main(int argc, char **argv)
     }
     if (argc != 4 || !strcmp(argv[2], argv[3]) ||
         (contour_path && (!dewarp || !strcmp(contour_path, argv[2]) || !strcmp(contour_path, argv[3])))) {
-        fprintf(stderr, "Usage : %s [--dewarp] [--no-rgb] [--contours TRACE.svg] DOUBLE-PAGE.ppm GAUCHE.ppm DROITE.ppm\n", program);
+        fprintf(stderr, "Usage : %s [--dewarp] [--contours TRACE.svg] DOUBLE-PAGE.ppm GAUCHE.ppm DROITE.ppm\n", program);
         return 2;
     }
     FILE *file = fopen(argv[1], "rb");
@@ -165,12 +154,6 @@ int main(int argc, char **argv)
 
     unsigned source_spine = pages[1].left, source_width = width;
     if (dewarp) {
-        ChromaticAlignment alignment;
-        if (align_rgb && chromatic_align(rgb, width, height, &alignment)) {
-            free(rgb);
-            return 1;
-        }
-        align_rgb = 0;
         BookSpread spread;
         ContourPlot plot = {0};
         if (contour_path) {
@@ -211,8 +194,8 @@ int main(int argc, char **argv)
         }
     }
 
-    int failed = save_ppm(argv[2], rgb, width, pages[0], align_rgb);
-    if (!failed && save_ppm(argv[3], rgb, width, pages[1], align_rgb)) {
+    int failed = save_ppm(argv[2], rgb, width, pages[0]);
+    if (!failed && save_ppm(argv[3], rgb, width, pages[1])) {
         remove(argv[2]);
         failed = 1;
     }
