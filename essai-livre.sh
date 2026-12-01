@@ -3,19 +3,25 @@ set -eu
 
 usage()
 {
-    printf 'Usage : %s [--bord-px N] --scanner [DOSSIER]\n' "$0" >&2
-    printf '        %s [--bord-px N] --brut FICHIER.ppm [DOSSIER]\n' "$0" >&2
+    printf 'Usage : %s [--bord-px N] [--morpho-px N] --scanner [DOSSIER]\n' "$0" >&2
+    printf '        %s [--bord-px N] [--morpho-px N] --brut FICHIER.ppm [DOSSIER]\n' "$0" >&2
     exit 2
 }
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 border=59
-if [ "${1:-}" = --bord-px ]; then
-    [ "$#" -ge 2 ] || usage
-    border=$2
-    case "$border" in ''|*[!0-9]*) usage ;; esac
-    shift 2
-fi
+morphology=8
+while :; do
+    case "${1:-}" in
+        --bord-px|--morpho-px)
+            [ "$#" -ge 2 ] || usage
+            case "$2" in ''|*[!0-9]*) usage ;; esac
+            if [ "$1" = --bord-px ]; then border=$2; else morphology=$2; fi
+            shift 2
+            ;;
+        *) break ;;
+    esac
+done
 source_path=
 device=
 case "${1:-}" in
@@ -104,6 +110,14 @@ done
 magick "$output/09_Page-gauche-bords-blancs.png" "$output/09_Page-droite-bords-blancs.png" \
     +append +repage "PNG24:$output/09_Double-page-bords-blancs.png"
 
+for page in gauche droite; do
+    "$root/build/sv600-finish-page" --morpho "$morphology" "$output/09_Page-$page-bords-blancs.ppm" \
+        "$output/10_Page-$page-fond-nettoye.ppm"
+    magick "$output/10_Page-$page-fond-nettoye.ppm" "PNG24:$output/10_Page-$page-fond-nettoye.png"
+done
+magick "$output/10_Page-gauche-fond-nettoye.png" "$output/10_Page-droite-fond-nettoye.png" \
+    +append +repage "PNG24:$output/10_Double-page-fond-nettoye.png"
+
 cat > "$output/README.md" <<EOF_STEPS
 # Essai de redressement du livre
 
@@ -117,6 +131,7 @@ $origin La page gauche est redressée par splines et la droite par arcs robustes
 6. Pages découpées, [gauche](06_Page-gauche.png) et [droite](06_Page-droite.png).
 7. [Comparatif avant et après finition](07_Apercu-finition.png).
 8. [Double page après finition](08_Double-page-finition.png) et pages séparées, [gauche](08_Page-gauche-finition.png) et [droite](08_Page-droite-finition.png). Le réglage \`papier\` accentue le texte et nettoie le fond.
-9. [Double page finale aux bords blancs](09_Double-page-bords-blancs.png) et pages séparées, [gauche](09_Page-gauche-bords-blancs.png) et [droite](09_Page-droite-bords-blancs.png). Bande de $border pixels sur chaque bord.
+9. [Double page aux bords blancs](09_Double-page-bords-blancs.png) et pages séparées, [gauche](09_Page-gauche-bords-blancs.png) et [droite](09_Page-droite-bords-blancs.png). Bande de $border pixels sur chaque bord.
+10. [Double page finale après nettoyage du fond](10_Double-page-fond-nettoye.png) et pages séparées, [gauche](10_Page-gauche-fond-nettoye.png) et [droite](10_Page-droite-fond-nettoye.png). Rayon morphologique de $morphology pixels.
 EOF_STEPS
 complete=yes

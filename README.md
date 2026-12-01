@@ -247,3 +247,16 @@ Changez la largeur avec `--bord-px` ou appliquez l’étape à un seul fichier P
 ./essai-livre.sh --bord-px 40 --scanner
 pages-livre/build/sv600-finish-page --bord 59 gauche-finale.ppm gauche-bords-blancs.ppm
 ```
+
+### Nettoyer le fond par morphologie
+
+L’étape 10 estime la luminosité du papier par fermeture morphologique, puis
+éclaircit progressivement le fond clair. Un masque dilaté protège les pixels
+foncés, les couleurs suffisamment distinctes et leurs contours. Le rayon par
+défaut est de 8 pixels, soit une fenêtre de 17 × 17. Un rayon nul désactive
+le filtre.
+
+```sh
+./essai-livre.sh --morpho-px 16 --brut chemin/01_Brut.ppm
+pages-livre/build/sv600-finish-page --morpho 8 page-bords-blancs.ppm page-fond-nettoye.ppm
+```
