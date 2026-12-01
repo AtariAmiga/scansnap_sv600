@@ -260,3 +260,44 @@ le filtre.
 ./essai-livre.sh --morpho-px 16 --brut chemin/01_Brut.ppm
 pages-livre/build/sv600-finish-page --morpho 8 page-bords-blancs.ppm page-fond-nettoye.ppm
 ```
+
+### Redresser les lignes de texte
+
+Après le découpage, l’étape 07 repère les bas de caractères sombres et suit
+les lignes qui restent cohérentes d’une bande verticale à l’autre. Les
+grands traits et les zones encadrées détectées ne servent pas de repères.
+La correction verticale est interpolée entre les lignes et s’atténue dans
+les zones sans texte. Lorsque trop peu de lignes sont détectées, la page
+est recopiée à l’identique.
+
+```sh
+make -C pages-livre
+pages-livre/build/sv600-straighten-text page-decoupee.ppm page-texte.ppm lignes.svg
+```
+
+Le SVG facultatif montre les lignes de base retenues sur l’image d’entrée.
+La finition de l’image intervient ensuite.
+
+Pour utiliser uniquement le filet d’en-tête à cette étape, ajoutez `--entete`.
+La correction décroît jusqu’à s’annuler au-dessus du milieu de la page. Elle
+laisse la page intacte si aucun filet suffisamment continu n’est détecté.
+Dans le SVG, le trait turquoise suit le filet détecté et le pointillé rouge
+montre sa hauteur cible.
+
+```sh
+./essai-livre.sh --entete --brut chemin/01_Brut.ppm
+pages-livre/build/sv600-straighten-text --entete page.ppm page-entete.ppm entete.svg
+```
+
+Avec `--lignes`, l’étape 07 ajuste une seule correction à partir des filets
+et du texte. Dans le corps de la page, un trait continu doit être corroboré
+par un autre trait proche. Une ligne de texte doit être corroborée par une
+ligne voisine. Les filets d’en-tête et de pied de page peuvent servir seuls.
+Chaque repère conserve sa propre hauteur, puis le déplacement est interpolé
+ou atténué entre les repères. Dans le SVG, les traits sont corail et les
+lignes de texte turquoise.
+
+```sh
+./essai-livre.sh --lignes --brut chemin/01_Brut.ppm
+pages-livre/build/sv600-straighten-text --lignes page.ppm page-redressee.ppm reperes.svg
+```

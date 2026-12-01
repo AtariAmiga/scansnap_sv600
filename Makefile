@@ -45,16 +45,18 @@ deb: all
 	dpkg-deb --root-owner-group --build $(STAGE) $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb
 
 clean:
-	rm -f $(BUILD)/sv600-capture $(BUILD)/libsane-sv600.so.1 $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb $(BUILD)/sv600-calibrate $(BUILD)/test-geometry $(BUILD)/sv600-split-book $(BUILD)/test-book $(BUILD)/test-chromatic $(BUILD)/test-book-dewarp $(BUILD)/sv600-prepare-book $(BUILD)/sv600-finish-page $(BUILD)/test-book-finish $(BUILD)/test-book-clean-border $(BUILD)/test-book-clean-background
+	rm -f $(BUILD)/sv600-capture $(BUILD)/libsane-sv600.so.1 $(BUILD)/$(PACKAGE)_$(VERSION)_$(ARCH).deb $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb $(BUILD)/sv600-calibrate $(BUILD)/test-geometry $(BUILD)/sv600-split-book $(BUILD)/test-book $(BUILD)/test-chromatic $(BUILD)/test-book-dewarp $(BUILD)/sv600-prepare-book $(BUILD)/sv600-finish-page $(BUILD)/test-book-finish $(BUILD)/test-book-clean-border $(BUILD)/test-book-clean-background $(BUILD)/sv600-straighten-text $(BUILD)/test-book-text-dewarp $(BUILD)/test-book-header-dewarp
 	rm -f $(BUILD)/geometry-profile.h
 
 .PHONY: test
-test: test-geometry test-book-dewarp $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb $(BUILD)/test-book $(BUILD)/test-chromatic $(BUILD)/test-book-finish $(BUILD)/test-book-clean-border $(BUILD)/test-book-clean-background
+test: test-geometry test-book-dewarp $(BUILD)/test-capture $(BUILD)/test-panel $(BUILD)/test-sane $(BUILD)/test-usb $(BUILD)/test-book $(BUILD)/test-chromatic $(BUILD)/test-book-finish $(BUILD)/test-book-clean-border $(BUILD)/test-book-clean-background $(BUILD)/test-book-text-dewarp $(BUILD)/test-book-header-dewarp
 	$(BUILD)/test-book
 	$(BUILD)/test-chromatic
 	$(BUILD)/test-book-finish
 	$(BUILD)/test-book-clean-border
 	$(BUILD)/test-book-clean-background
+	$(BUILD)/test-book-text-dewarp
+	$(BUILD)/test-book-header-dewarp
 	SV600_REPLAY=$(SCANNER)/_testing_tools/fixtures/parameters.usb $(BUILD)/test-usb --transport $(SCANNER)/_testing_tools/fixtures/device-descriptor.bin
 	sh integration__test.sh "$(BUILD)"
 	SV600_REPLAY_CHROMATIC=1 SV600_REPLAY=$(SCANNER)/_testing_tools/fixtures/capture.usb $(BUILD)/test-sane
