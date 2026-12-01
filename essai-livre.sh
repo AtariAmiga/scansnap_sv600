@@ -1,0 +1,122 @@
+#!/bin/sh
+set -eu
+
+usage()
+{
+    printf 'Usage : %s [--bord-px N] --scanner [DOSSIER]\n' "$0" >&2
+    printf '        %s [--bord-px N] --brut FICHIER.ppm [DOSSIER]\n' "$0" >&2
+    exit 2
+}
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+border=59
+if [ "${1:-}" = --bord-px ]; then
+    [ "$#" -ge 2 ] || usage
+    border=$2
+    case "$border" in ''|*[!0-9]*) usage ;; esac
+    shift 2
+fi
+source_path=
+device=
+case "${1:-}" in
+    --scanner)
+        shift
+        command -v lsusb >/dev/null
+        device=$(lsusb -d 04c5:128e |
+            awk 'NR == 1 {sub(/:$/, "", $4); print "/dev/bus/usb/" $2 "/" $4}')
+        if [ -z "$device" ]; then
+            printf '%s\n' 'ScanSnap SV600 introuvable sur le bus USB.' >&2
+            exit 1
+        fi
+        ;;
+    --brut)
+        [ "$#" -ge 2 ] || usage
+        source_path=$2
+        if [ ! -f "$source_path" ]; then
+            printf 'Capture brute introuvable : %s\n' "$source_path" >&2
+            exit 1
+        fi
+        shift 2
+        ;;
+    *) usage ;;
+esac
+[ "$#" -le 1 ] || usage
+if ! command -v magick >/dev/null; then
+    printf '%s\n' 'La commande magick est nécessaire pour produire les PNG.' >&2
+    exit 1
+fi
+
+if [ -n "$device" ]; then
+    make -C "$root" build/sv600-capture
+fi
+make -C "$root" build/sv600-prepare-book build/sv600-split-book build/sv600-finish-page
+
+if [ "$#" -eq 1 ]; then
+    output=$1
+    mkdir -- "$output"
+else
+    mkdir -p "$root/essais"
+    output=$(mktemp -d "$root/essais/$(date +%F_%H-%M-%S)_livre-XXXXXX")
+fi
+output=$(CDPATH= cd -- "$output" && pwd)
+printf 'Dossier de l’essai : %s\n' "$output"
+complete=no
+trap 'if [ "$complete" = no ]; then printf "Essai interrompu. Étapes produites : %s\n" "$output" >&2; fi' EXIT
+
+if [ -n "$device" ]; then
+    origin='Nouvelle capture du ScanSnap SV600.'
+    "$root/build/sv600-capture" "$device" > "$output/01_Brut.ppm"
+else
+    origin='Rejeu d’une capture brute existante.'
+    cp -- "$source_path" "$output/01_Brut.ppm"
+fi
+"$root/build/sv600-prepare-book" < "$output/01_Brut.ppm" > "$output/02_Calibree.ppm"
+
+"$root/build/sv600-split-book" --dewarp --arcs droite --recadrage 118 "$output/03_Recadree.ppm" \
+    --contours "$output/04_Traces-et-points.svg" --points "$output/02_Calibree.ppm" \
+    "$output/06_Page-gauche.ppm" "$output/06_Page-droite.ppm"
+if [ ! -s "$output/04_Traces-et-points.svg" ]; then
+    printf '%s\n' 'Contours insuffisants pour le redressement. Les premières étapes sont conservées.' >&2
+    exit 1
+fi
+
+magick "$output/03_Recadree.ppm" "PNG24:$output/03_Recadree.png"
+magick "$output/03_Recadree.png" \( -background none "$output/04_Traces-et-points.svg" \) \
+    -compose over -composite "PNG24:$output/04_Double-page-annotee.png"
+magick "$output/06_Page-gauche.ppm" "$output/06_Page-droite.ppm" \
+    +append +repage "PNG24:$output/05_Double-page-redressee.png"
+
+for page in gauche droite; do
+    magick "$output/06_Page-$page.ppm" "PNG24:$output/06_Page-$page.png"
+    "$root/build/sv600-finish-page" papier "$output/06_Page-$page.ppm" "$output/08_Page-$page-finition.ppm"
+    magick "$output/08_Page-$page-finition.ppm" "PNG24:$output/08_Page-$page-finition.png"
+done
+magick "$output/08_Page-gauche-finition.png" "$output/08_Page-droite-finition.png" \
+    +append +repage "PNG24:$output/08_Double-page-finition.png"
+magick "$output/05_Double-page-redressee.png" "$output/08_Double-page-finition.png" \
+    -resize '1100x>' -append +repage "$output/07_Apercu-finition.png"
+
+for page in gauche droite; do
+    "$root/build/sv600-finish-page" --bord "$border" "$output/08_Page-$page-finition.ppm" \
+        "$output/09_Page-$page-bords-blancs.ppm"
+    magick "$output/09_Page-$page-bords-blancs.ppm" "PNG24:$output/09_Page-$page-bords-blancs.png"
+done
+magick "$output/09_Page-gauche-bords-blancs.png" "$output/09_Page-droite-bords-blancs.png" \
+    +append +repage "PNG24:$output/09_Double-page-bords-blancs.png"
+
+cat > "$output/README.md" <<EOF_STEPS
+# Essai de redressement du livre
+
+$origin La page gauche est redressée par splines et la droite par arcs robustes.
+
+1. [Capture brute](01_Brut.ppm).
+2. [Image après recalage RVB et correction du trapèze](02_Calibree.ppm).
+3. [Double page recadrée](03_Recadree.png), avec 118 pixels de marge autour du cadre détecté.
+4. [Contours et points superposés](04_Double-page-annotee.png) et [SVG](04_Traces-et-points.svg). Les points turquoise sont retenus, les gris sont écartés.
+5. [Double page redressée](05_Double-page-redressee.png).
+6. Pages découpées, [gauche](06_Page-gauche.png) et [droite](06_Page-droite.png).
+7. [Comparatif avant et après finition](07_Apercu-finition.png).
+8. [Double page après finition](08_Double-page-finition.png) et pages séparées, [gauche](08_Page-gauche-finition.png) et [droite](08_Page-droite-finition.png). Le réglage \`papier\` accentue le texte et nettoie le fond.
+9. [Double page finale aux bords blancs](09_Double-page-bords-blancs.png) et pages séparées, [gauche](09_Page-gauche-bords-blancs.png) et [droite](09_Page-droite-bords-blancs.png). Bande de $border pixels sur chaque bord.
+EOF_STEPS
+complete=yes

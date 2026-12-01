@@ -137,7 +137,7 @@ Le projet a deux ensembles de sources. Les en-têtes, les implémentations et le
 | Dossier | Responsabilité |
 | --- | --- |
 | `scanner-sv600/` | Accès USB, boutons, capture, SANE, recalage RVB et correction géométrique. La sortie est un PPM calibré. |
-| `pages-livre/` | Détection des pages et de la reliure, redressement par splines, export des contours et découpage à partir d’un PPM. |
+| `pages-livre/` | Détection des pages et de la reliure, redressement par splines, export des contours, découpage et finition des pages à partir d’un PPM. |
 
 Les scénarios qui exercent plusieurs composants sont lancés à la racine par `integration__test.sh` et `book-dewarp-integration__test.sh`. Les outils de capture et de rejeu ainsi que les traces USB partagées sont dans `scanner-sv600/_testing_tools/`.
 
@@ -201,3 +201,49 @@ Ajoutez `--recadrage 118 cadre.ppm` pour exporter la double page calibrée recad
 Le recalage RVB appartient au module scanner. Le découpage prend l’image fournie comme entrée et peut être compilé séparément avec `make -C pages-livre`. `make -C pages-livre test-pages` exécute les tests unitaires de ce module.
 
 À partir de la version 0.1.3, **Simple Scan** reçoit le recalage RVB par défaut via `sv600:usb`. SANE mesure les décalages dans le raster acquis et aligne les canaux avant le redressement géométrique. L’option `rgb-alignment` permet de désactiver ce traitement indépendamment de `geometry-correction`. Avec la correction géométrique désactivée seule, le backend conserve le champ complet et réduit les franges.
+
+### Finition des pages après découpage
+
+Le programme `sv600-finish-page` accentue les détails de luminance, estime la
+teinte et l’éclairage du papier par zones, puis renforce le blanc et le noir.
+Il conserve un traitement RVB et atténue l’effet des niveaux sur les encres
+saturées. Il est prévu pour les pages où le papier occupe une part importante
+de l’image.
+
+```sh
+make -C pages-livre
+pages-livre/build/sv600-finish-page papier gauche-redressee.ppm gauche-finale.ppm
+pages-livre/build/sv600-finish-page papier droite-redressee.ppm droite-finale.ppm
+```
+
+Le réglage `papier` relève les tons clairs pour atténuer la transparence du
+verso. Les réglages `doux`, `equilibre` et `fort` permettent de comparer
+l’accentuation et le contraste.
+
+### Rejouer un essai complet
+
+Depuis la racine du dépôt, lancez une capture ou rejouez un PPM brut du SV600.
+
+```sh
+./essai-livre.sh --scanner
+./essai-livre.sh --brut chemin/01_Brut.ppm
+```
+
+Le script compile les outils nécessaires et crée un dossier horodaté dans
+`essais/`. Vous pouvez indiquer un nouveau dossier de destination en dernier
+argument. Il enregistre les PPM, les contours SVG, les PNG de chaque étape
+et un index. Le réglage reproduit l’essai sur le livre avec des splines à gauche,
+des arcs robustes à droite et la finition `papier`. La commande `magick`
+sert à produire les aperçus PNG. Le mode scanner détecte le SV600 avec `lsusb`
+et utilise les droits USB de la session.
+
+### Nettoyer les bords
+
+L’étape 09 remplace les 59 pixels de chaque bord par du blanc pur, soit
+environ 5 mm à 300 dpi nominal. Le centre et les dimensions sont conservés.
+Changez la largeur avec `--bord-px` ou appliquez l’étape à un seul fichier PPM.
+
+```sh
+./essai-livre.sh --bord-px 40 --scanner
+pages-livre/build/sv600-finish-page --bord 59 gauche-finale.ppm gauche-bords-blancs.ppm
+```

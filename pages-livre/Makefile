@@ -5,7 +5,7 @@ CFLAGS ?= -O2 -Wall -Wextra
 .DEFAULT_GOAL := all
 
 .PHONY: all
-all: $(BUILD)/sv600-split-book
+all: $(BUILD)/sv600-split-book $(BUILD)/sv600-finish-page
 
 $(BUILD):
 	mkdir -p $@
@@ -13,8 +13,11 @@ endif
 
 BOOK_SPLIT := $(BOOK)/book-page-split/book-page-split.c $(BOOK)/book-page-split/book-page-split.h
 BOOK_DEWARP := $(BOOK)/book-page-dewarp/book-page-dewarp.c $(BOOK)/book-page-dewarp/book-page-dewarp.h
+PPM_IMAGE := $(BOOK)/ppm-image/ppm-image.c $(BOOK)/ppm-image/ppm-image.h
+BOOK_FINISH := $(BOOK)/book-page-finish/book-page-finish.c $(BOOK)/book-page-finish/book-page-finish.h
+BOOK_BORDER := $(BOOK)/book-page-clean-border/book-page-clean-border.c $(BOOK)/book-page-clean-border/book-page-clean-border.h
 
-$(BUILD)/sv600-split-book: $(BOOK)/command-line/split-book.c $(BOOK_SPLIT) $(BOOK_DEWARP) | $(BUILD)
+$(BUILD)/sv600-split-book: $(BOOK)/command-line/split-book.c $(BOOK_SPLIT) $(BOOK_DEWARP) $(PPM_IMAGE) | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(BOOK) -std=c11 $(LDFLAGS) -o $@ $(filter %.c,$^) -lm
 
 $(BUILD)/test-book: $(BOOK)/book-page-split/book-page-split__test.c $(BOOK_SPLIT) | $(BUILD)
@@ -24,6 +27,17 @@ $(BUILD)/test-book-dewarp: $(BOOK)/book-page-dewarp/book-page-dewarp__test.c $(B
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(BOOK) -std=c11 $(LDFLAGS) -o $@ $(filter %.c,$^) -lm
 
 .PHONY: test-pages
-test-pages: $(BUILD)/test-book $(BUILD)/test-book-dewarp
+test-pages: $(BUILD)/test-book $(BUILD)/test-book-dewarp $(BUILD)/test-book-finish $(BUILD)/test-book-clean-border
 	$(BUILD)/test-book
 	$(BUILD)/test-book-dewarp
+	$(BUILD)/test-book-finish
+	$(BUILD)/test-book-clean-border
+
+$(BUILD)/sv600-finish-page: $(BOOK)/command-line/finish-page.c $(BOOK_FINISH) $(BOOK_BORDER) $(PPM_IMAGE) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(BOOK) -std=c11 $(LDFLAGS) -o $@ $(filter %.c,$^) -lm
+
+$(BUILD)/test-book-finish: $(BOOK)/book-page-finish/book-page-finish__test.c $(BOOK_FINISH) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(BOOK) -std=c11 $(LDFLAGS) -o $@ $(filter %.c,$^) -lm
+
+$(BUILD)/test-book-clean-border: $(BOOK)/book-page-clean-border/book-page-clean-border__test.c $(BOOK_BORDER) | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I$(BOOK) -std=c11 $(LDFLAGS) -o $@ $(filter %.c,$^)

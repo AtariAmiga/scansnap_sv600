@@ -1,64 +1,16 @@
 #include "book-page-split/book-page-split.h"
 #include "book-page-dewarp/book-page-dewarp.h"
+#include "ppm-image/ppm-image.h"
 
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int header_field(FILE *file)
-{
-    int byte;
-    while ((byte = fgetc(file)) != EOF) {
-        if (byte == '#') {
-            while ((byte = fgetc(file)) != EOF && byte != '\n') {}
-        } else if (!isspace(byte)) {
-            return ungetc(byte, file) != EOF;
-        }
-    }
-    return 0;
-}
-
-static uint8_t *read_ppm(FILE *file, unsigned *width, unsigned *height)
-{
-    if (fgetc(file) != 'P' || fgetc(file) != '6')
-        return NULL;
-    unsigned maximum;
-    if (!header_field(file) || fscanf(file, "%u", width) != 1 ||
-        !header_field(file) || fscanf(file, "%u", height) != 1 ||
-        !header_field(file) || fscanf(file, "%u", &maximum) != 1 ||
-        !isspace(fgetc(file)) || maximum != 255 ||
-        *width > 20000 || *height > 20000 || !*width || !*height)
-        return NULL;
-    size_t bytes = (size_t)*width * *height * 3;
-    uint8_t *rgb = malloc(bytes);
-    if (rgb && fread(rgb, 1, bytes, file) != bytes) {
-        free(rgb);
-        return NULL;
-    }
-    return rgb;
-}
-
 static int save_ppm(const char *path, const uint8_t *rgb, unsigned width, BookPage page)
 {
-    unsigned columns = page.right - page.left;
-    unsigned rows = page.bottom - page.top;
-    FILE *file = fopen(path, "wbx");
-    if (!file) {
-        perror(path);
-        return -1;
-    }
-    int failed = fprintf(file, "P6\n%u %u\n255\n", columns, rows) < 0;
-    size_t stride = (size_t)columns * 3;
-    for (unsigned y = page.top; y < page.bottom && !failed; ++y) {
-        const uint8_t *row = rgb + 3 * ((size_t)y * width + page.left);
-        failed = fwrite(row, 1, stride, file) != stride;
-    }
-    if (fclose(file) == EOF)
-        failed = 1;
-    if (failed)
-        remove(path);
-    return failed ? -1 : 0;
+    const uint8_t *crop = rgb + 3 * ((size_t)page.top * width + page.left);
+    return ppm_write(path, crop, page.right - page.left, page.bottom - page.top, (size_t)width * 3);
 }
 
 static BookPage spread_frame(const BookPage pages[2], unsigned width, unsigned height,
@@ -206,7 +158,7 @@ int main(int argc, char **argv)
         return 1;
     }
     unsigned width, height;
-    uint8_t *rgb = read_ppm(file, &width, &height);
+    uint8_t *rgb = ppm_read(file, &width, &height);
     fclose(file);
     BookPage pages[2];
     if (!rgb || book_find_pages(rgb, width, height, pages)) {
